@@ -206,6 +206,17 @@ TEST(MetadataOrigin, theNumbersOfTheOriginAreIntegersThatPrintAsSuch) {
     EXPECT_EQ(block.find("e+"), std::string::npos) << block;
 }
 
+// An origin of a round number keeps its digits: the exponent of the shortest text would hide that it is whole
+TEST(MetadataOrigin, aRoundOriginIsWrittenWithItsDigits) {
+    SourceInfo source = exampleSource();
+    source.origin[0] = 20000000;
+    source.origin[1] = -1200000;
+    source.origin[2] = 1e15;
+    const std::string block = composeMetadata("g", {}, source, {});
+    EXPECT_NE(block.find("\"bm3dOrigin\":[20000000,-1200000,1000000000000000]}"), std::string::npos) << block;
+    EXPECT_EQ(bm3d::jsonObjectError(block), "");
+}
+
 // A bound that cancels the origin is 0, not -0
 TEST(MetadataOrigin, aBoundOfZeroInInputCoordinatesIsWrittenZero) {
     SourceInfo source = exampleSource();

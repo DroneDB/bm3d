@@ -95,8 +95,15 @@ std::string number(double value) {
     return shortestText(value);
 }
 
-std::string triple(const double (&v)[3]) {
-    return "[" + number(v[0]) + "," + number(v[1]) + "," + number(v[2]) + "]";
+// A whole number as its digits, never with an exponent (20000000, not 2e+07)
+std::string wholeNumber(double value) {
+    char buffer[400];  // 309 digits and a sign are the most a double has
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed);
+    return std::string(buffer, result.ptr);
+}
+
+std::string origin(const double (&v)[3]) {
+    return "[" + wholeNumber(v[0]) + "," + wholeNumber(v[1]) + "," + wholeNumber(v[2]) + "]";
 }
 
 // The bounds of one side of the box in the input's coordinates. An axis that has no origin is the
@@ -143,7 +150,7 @@ std::string composeMetadata(const std::string& generator, const std::vector<Buil
            ",\"faces\":" + number(source.faces) + ",\"bounds\":{\"min\":" + bounds(source.boundsMin, source.origin) +
            ",\"max\":" + bounds(source.boundsMax, source.origin) + "}}";
     if (source.origin[0] != 0 || source.origin[1] != 0 || source.origin[2] != 0)
-        out += ",\"bm3dOrigin\":" + triple(source.origin);
+        out += ",\"bm3dOrigin\":" + origin(source.origin);
     for (const JsonMember& member : extras)
         out += "," + member.rawName + ":" + member.rawValue;
     return out + "}";
