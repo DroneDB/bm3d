@@ -5,7 +5,7 @@ bm3d is a builder, a file format and a web viewer for multiresolution 3D models.
 the detail it needs, so a model of many millions of triangles and gigapixels of texture opens in
 a web page.
 
-Status of this version (1.2.0): the builder and its command line write a `.bm3d` file, format
+Status of this version (1.3.0): the builder and its command line write a `.bm3d` file, format
 version 1, always corto-compressed, specified in [`docs/FORMAT.md`](docs/FORMAT.md), and the web
 viewer (`bm3d-viewer`, in `web/`) reads it. Programs for Linux and Windows, the viewer package and
 the source are attached to each [release](https://github.com/DroneDB/bm3d/releases).
@@ -136,7 +136,7 @@ workflow runs them.
   comes from what the build has read and made (bytes of the mesh and of the textures, triangles of
   the levels, nodes saved), not from a clock. The option changes no exit code, and without it the
   output is what it was. Giving it twice is a wrong command line, as it is for `--threads`.
-- `--version` prints `bm3d <version> (format <N>)`, for example `bm3d 1.2.0 (format 1)`.
+- `--version` prints `bm3d <version> (format <N>)`, for example `bm3d 1.3.0 (format 1)`.
 - With the environment variable `BM3D_PROFILE=1` the build ends with a line for each of its phases
   (`profile reading-mesh: 0.187 s`, ...) in the warnings, on standard error: the wall time of the
   reading of the mesh and of the textures, of the kd-trees, of the levels and of the saving, and the time the
@@ -177,7 +177,7 @@ dependency; MIT). It is not on npm: it is the file `bm3d-viewer-<version>.tgz` o
 carries the bundles, the corto decoder (`corto-worker.js`, `corto.wasm`) and its licences. Install it
 from the release:
 
-    npm install https://github.com/DroneDB/bm3d/releases/download/v1.2.0/bm3d-viewer-1.2.0.tgz
+    npm install https://github.com/DroneDB/bm3d/releases/download/v1.3.0/bm3d-viewer-1.3.0.tgz
 
 then `import { Bm3dObject } from 'bm3d-viewer'` and give it the URL of a `.bm3d` file; the server
 must answer HTTP Range requests. The options (where the decoder is served from, the cache) and the
