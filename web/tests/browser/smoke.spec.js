@@ -12,8 +12,10 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 import { startServer } from '../support/server.js';
+import { relayout } from '../support/relayout.js';
+import { LAYOUT } from '../support/writer.js';
+import { siteFiles } from './site.js';
 
-const read = (path) => readFileSync(new URL(path, import.meta.url));
 const goldenDir = process.env.BM3D_GOLDEN_DIR;
 const golden = goldenDir && existsSync(goldenDir) ? readdirSync(goldenDir).filter((name) => name.endsWith('.bm3d')).sort() : [];
 const BACKGROUND = [32, 48, 64];
@@ -91,18 +93,8 @@ window.__pixels = () => {
 let server;
 let files;
 test.beforeAll(async () => {
-	files = {
-		'/': { data: PAGE, type: 'text/html' },
-		'/three/three.module.js': { data: read('../../node_modules/three/build/three.module.js'), type: 'text/javascript' },
-		'/three/three.core.js': { data: read('../../node_modules/three/build/three.core.js'), type: 'text/javascript' },
-		'/dist/bm3d-viewer.js': { data: read('../../dist/bm3d-viewer.js'), type: 'text/javascript' },
-		'/dist/bm3d-viewer.min.js': { data: read('../../dist/bm3d-viewer.min.js'), type: 'text/javascript' },
-		'/dist/corto-worker.js': { data: read('../../dist/corto-worker.js'), type: 'text/javascript' },
-		'/dist/corto.wasm': { data: read('../../dist/corto.wasm'), type: 'application/wasm' },
-		'/models/terrain.bm3d': { data: read('../fixtures/terrain.bm3d') },
-		'/models/sphere.bm3d': { data: read('../fixtures/sphere.bm3d') },
-		'/models/cutout.bm3d': { data: read('../fixtures/cutout.bm3d') },
-	};
+	files = { '/': { data: PAGE, type: 'text/html' }, ...siteFiles() };
+	files['/models/terrain-interleaved.bm3d'] = { data: await relayout(files['/models/terrain.bm3d'].data, LAYOUT.INTERLEAVED) };
 	for (const name of golden) files[`/models/golden/${name}`] = { data: readFileSync(join(goldenDir, name)) };
 	server = await startServer((path) => files[path] || null);
 });
@@ -239,6 +231,38 @@ test('answers a second visit from the cache, when it is asked for', async ({ bro
 		await show(second, 'terrain', { nodes: loaded, extra: '&cache=1' });
 		// only the header is asked for again (it carries the ETag the cache is keyed on)
 		expect(modelRanges('terrain')).toEqual(['bytes=0-127']);
+		const pixels = await second.evaluate(() => window.__pixels());
+		expect(pixels.drawn / pixels.total).toBeGreaterThan(0.1);
+	} finally {
+		await context.close();
+	}
+});
+
+test('draws the terrain of bm3d 1.0.0, a file whose textures all come after all the payloads', async ({ page }) => {
+	files['/models/old/terrain-1.0.0.bm3d'] = { data: readFileSync(new URL('../fixtures/old/terrain-1.0.0.bm3d', import.meta.url)) };
+	const errors = await show(page, 'old/terrain-1.0.0', { nodes: 2 });
+	const pixels = await page.evaluate(() => window.__pixels());
+	expect(pixels.drawn / pixels.total).toBeGreaterThan(0.1);
+	expect(pixels.colors).toBeGreaterThan(20);
+	expect(errors).toEqual([]);
+	expect(await page.evaluate(() => window.__state.errors)).toEqual([]);
+});
+
+test('reads a node and its texture with one request when the texture follows the payload, and answers a second visit from the cache', async ({ browser }) => {
+	const context = await browser.newContext();
+	try {
+		const first = await context.newPage();
+		await show(first, 'terrain-interleaved', { nodes: 3, extra: '&cache=1' });
+		const loaded = await first.evaluate(() => window.__state.ready);
+		// the header, the index, and a request for each node (two for each, in a file written the old way)
+		expect(modelRanges('terrain-interleaved').length).toBeLessThanOrEqual(loaded + 4);
+		expect(await first.evaluate(() => window.__state.errors)).toEqual([]);
+		await first.close();
+
+		server.requests.length = 0;
+		const second = await context.newPage();
+		await show(second, 'terrain-interleaved', { nodes: loaded, extra: '&cache=1' });
+		expect(modelRanges('terrain-interleaved')).toEqual(['bytes=0-127']);
 		const pixels = await second.evaluate(() => window.__pixels());
 		expect(pixels.drawn / pixels.total).toBeGreaterThan(0.1);
 	} finally {

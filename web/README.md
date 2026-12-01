@@ -5,7 +5,7 @@
 
 A [three.js](https://threejs.org) viewer for `.bm3d` models (the format is specified in
 [docs/FORMAT.md](../docs/FORMAT.md)). It reads the small header and index of a file, then only the
-nodes and textures the view needs, each with one HTTP Range request, decodes them in a web worker
+nodes and textures the view needs, with HTTP Range requests, decodes them in a web worker
 with a WebAssembly build of [corto](https://github.com/cnr-isti-vclab/corto), and draws them
 refined as the camera comes closer. It derives from the JavaScript viewer of
 [Nexus](https://github.com/cnr-isti-vclab/nexus) (see [NOTICE](NOTICE)).
@@ -57,6 +57,9 @@ sides of the triangles (`THREE.DoubleSide`): the winding of many meshes is not c
 surface is seen from behind when the camera passes under it. A material of your own decides that with
 its `side`.
 
+While a node arrives the model does not pop: with the `fade` option (milliseconds) a node that replaces
+patches of its parents appears pixel by pixel over that time (see [Fade](#fade-between-levels)).
+
 A texture with an alpha channel cuts texels out (the leaves of a plant, a decal with holes: a material
 with a mask in the model the file was built from). The material the object makes draws it with an
 alpha test of `CUTOUT_ALPHA_TEST` (0.5, exported) once such a texture has arrived; it reads the vertex
@@ -89,11 +92,47 @@ if (shape && shape.extents[2] < 0.02 * shape.extents[0]) {
 | `cache` | `false` (default) or `true`: keep the index, the node payloads and the textures read from the server in IndexedDB, keyed by URL, format version and ETag of the file. A file whose server gives no readable ETag is not cached. A store of your own (see `src/cache.js`) can be passed instead of `true`. |
 | `onError(error, node)` | Called when the model cannot be opened (no `node`), or when a node or texture fails (its number): a `Bm3dError`. Default: `console.error`. A node that fails is not asked for again (for good when its bytes are corrupt, after 10 seconds when the network failed). |
 | `requestInit`, `fetch` | Options for every request (`credentials`, `headers`), or another `fetch`. |
+| `fade` | Milliseconds a node takes to appear in place of the patches of its parents, by screen-door dithering (see [Fade](#fade-between-levels)). Default `0`: nodes appear at once, as in viewers before 1.4.0. A number of at least 0; anything else is `0`. `model.fade` reads and sets it at any time. |
 
 `getTargetError(gl)`/`setTargetError(gl, pixels)` (default 2) and `getMaxCacheSize(gl)`/
 `setMaxCacheSize(gl, bytes)` (default 512 MiB, an estimate of what the nodes occupy) tune the view
 for all the models drawn on one WebGL context. A new target error applies to the next frame that is
 drawn, without the camera moving.
+
+### Requests
+
+The viewer asks for a node as soon as the view needs it, the node with the largest error first, and keeps
+at most 6 range requests for nodes open at the same time on one WebGL context (a browser keeps at most 6
+connections to a host over HTTP/1.1, and the page makes other requests too). A node is one request when its
+texture follows its payload in the file, as in the files bm3d 1.4.0 and later write: the viewer reads the payload,
+the padding and the texture at once. In a file written by an older bm3d (all the payloads, then all the textures)
+it is two, one for the geometry and one for the texture, as before; a texture that several nodes use is read once.
+A node that needs two requests starts when two are free, and a request that is made again after a failure takes
+a place like the others. The requests of a node that is dropped before it arrives are stopped. The request for the
+header, the index and the metadata of a file are not counted.
+
+With `cache: true` the cache keeps each payload and each texture under its own key, whichever way they were read: a
+model that an older viewer stored is served from the cache without a request for a node, and so is a model that
+this one stored.
+
+### Fade between levels
+
+With `fade` above 0 a node that has been loaded does not replace the patches of its parents at once: it appears over
+`fade` milliseconds, in a pattern of pixels (the 8 x 8 Bayer matrix, repeated over the screen), while the patches of its
+parents keep the other pixels. There is no blending, so no sorting and no change of the depth buffer, and a surface
+has no hole while it changes (a node that appears while its parent is still appearing waits for it). A node
+that stops being selected, or is dropped, goes at once, and one that comes back appears again.
+
+The fade applies to the material the viewer makes, and to every material of three.js that you give it or set
+on the object later (`MeshBasicMaterial`, `MeshStandardMaterial` and the others): the viewer adds a few lines to its
+fragment shader with `onBeforeCompile`, after your own `onBeforeCompile`, and adds a mark to the key that
+tells three.js which programs are the same (`customProgramCacheKey`, yours is kept), so the material is compiled
+once more the first time the object draws with a `fade` above 0. A `ShaderMaterial` or `RawShaderMaterial` is not
+changed: it draws as with a `fade` of 0. Once a fade is over every material draws exactly as it does with a `fade` of 0.
+
+While a fade is going on `onUpdate` is called for each frame (before the next one: draw again in it, and the fade
+goes on), and `model.fading` is `true`. Nothing is called when it is over, or after `dispose()`. An application that draws
+on every animation frame does not need it.
 
 ### Metadata
 
