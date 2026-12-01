@@ -8,7 +8,7 @@ named by their commit names.
 | Part | Upstream | Fork or pin used here |
 |---|---|---|
 | Nexus builder | https://github.com/cnr-isti-vclab/nexus, `master` at `f29e8fd1182b2a1c0c512add99c7edfc8e146680` | https://github.com/DroneDB/nexus at `847f024bf7cc0beb078868749bc7669748c0aa3d` |
-| VCGLib | https://github.com/cnr-isti-vclab/vcglib, `devel`, commit `03484542632225739ca96b28afcde38267561323` | the same upstream commit plus 13 patches (`third_party/vcg-patches/`) |
+| VCGLib | https://github.com/cnr-isti-vclab/vcglib, `devel`, commit `03484542632225739ca96b28afcde38267561323` | the same upstream commit plus 14 patches (`third_party/vcg-patches/`) |
 | corto | https://github.com/cnr-isti-vclab/corto, `master`, commit `d240e69306a39417c098475d7002eb16b7264248` | the same upstream commit plus 6 patches (`third_party/corto-patches/`) |
 | API and command line wrapper | none | https://github.com/DroneDB/libnexus at `18acb8c161fd85d1eb614d8be0f8b4dae5fe16f1` (`nxs.cpp`, `nxs.h`, `ddb_nexus_main.cpp`) |
 | Web viewer (added with the release that ships `web/`) | the JavaScript in `html/js` of Nexus, commit `d805432` | the same, with fixes recorded in `web/` |
@@ -95,6 +95,10 @@ the update of the borders of a face takes a bit for the time it runs, and two th
 another order than the counter takes, which leaves it wrong and the flags of a mesh with it). Each starts as the
 static did, and the order of the collapses reads none of them, so the output is the one of one thread. The
 serial number of `0008` stays shared (an atomic): only the order of the numbers one simplification takes counts.
+
+`0014` (HeDo) makes the grid of the rectangle packer take the memory of what the rectangles cover and not
+of the whole container, up to 1.2 GB for each thread that packs a node: it is zeroed by `calloc`, which
+maps the pages of a large block as they are written. The places of the rectangles are the same.
 
 ## Files taken and how to repeat it
 

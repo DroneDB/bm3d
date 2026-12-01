@@ -16,6 +16,7 @@ patch: be3043bcd7da4f47179e1e5dfe589508c3d5db0e6172cedee40934ccf0768af1  0010-Th
 patch: d71f25ffdbb5e6103d0f5c1db80068e62faed6f3425b9453cd4561a01060b715  0011-The-place-of-a-collapse-stays-near-the-edge-it-collap.patch
 patch: b949212603e2047412ae2db9c6e19f660af4ada3a0b63b835daf322f139099f4  0012-plylib-skips-a-line-of-text-before-the-first-element.patch
 patch: 87c02cff68f6d170c9685dc02ec587b8be8bf19cc2378be1bd8c3e9adcf7dbb0  0013-The-mutable-statics-of-the-simplification-and-the-pack.patch
+patch: 066c6554c8f4dcac70ff422e326a1bcb9be98c997d0b8292527911b0bdb9cea0  0014-The-grid-of-the-rectangle-packer-takes-what-is-packed.patch
 files:
 8b2ad72c96b70174958e129f49b14f68b025182cbaf4731f0b803b1e643788b9  vcg/complex/algorithms/clean.h
 a08171fc34147cbea0246a61532438f61e6361b650f037e64899ce4573a6126b  vcg/complex/algorithms/closest.h
@@ -99,7 +100,7 @@ f1a067ec0cf46f25b2c0441bcaef178cc3a3593260bd98821c17ff0d1fb0a505  vcg/space/poin
 ac80659f7a33c0e34ef425740cc073a6ed307bebff029a90567b9c4c6144867c  vcg/space/point4.h
 6fcc0cd59f3b8687487012f54325fbb20d425990457322181575b8dc1b4b86ee  vcg/space/polygon3.h
 c12489a12531da24067b9a5f6ae43d97270f4c3ffa6197d11a03dde06e191516  vcg/space/ray3.h
-387ac745d7bcbbb3d8801696f8abf02da9cebdf75e5f9948a203b0748bd0c6f3  vcg/space/rect_packer.h
+00d4f8215010e858b53dbc6ed21345b449d8ec127e016d1404201e1203c79795  vcg/space/rect_packer.h
 1300d0aee8b0f869e0d07408a99f0bc792620a6e0a954ff784b9d59696853ae8  vcg/space/segment2.h
 18b97cc53b73ece2cb2a15c1c81f6d9d5b6a6a604efbd8778608e93012e1398a  vcg/space/segment3.h
 843b775ca7de82d71c8174a6ea54590a4540603ae0109362a8447e07edee6185  vcg/space/sphere3.h

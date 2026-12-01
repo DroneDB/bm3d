@@ -76,6 +76,9 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was me
   at once wrote to the same vector, and the counter, given back in another order than it takes, left the flags
   of a mesh wrong (a different file in some builds with 16 threads). They are `thread_local`, each starting as
   the static did (`scripts/sync-vcg.py --check` passes; `PROVENANCE.md` lists it).
+- **VCGLib patch 0014.** The packer of a node filled a grid of the whole container with zeros, up to 1.2 GB for
+  each thread, however little of it the charts cover: it takes the memory of what they cover now (`OfficePlan`
+  with 30 threads takes 2.1 GB instead of 5.3 GB; 1.5 GB with 1.2.0).
 - **A thread sanitizer job in `sanitizers.yml`** runs the unit, integration, robustness and determinism
   tests under ThreadSanitizer. Tests: the executor and its budget, the order of the warnings and of the
   failures of the nodes with a fault in a stage of two nodes, spilled tiles and a cache that holds less than a

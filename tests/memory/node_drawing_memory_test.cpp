@@ -117,6 +117,24 @@ TEST(NodeDrawingMemory, theTilesOfANodeThatReadsManyAreHeldInParts) {
     }
 }
 
+TEST(NodeDrawingMemory, packingANodeTakesWhatIsPackedAndNotTheContainer) {
+    // a chart that is long and thin: the container that it fits in, a square of 4384 texels, is marked with
+    // 77 MB of cells when all of them are filled, and the chart covers a few thousand
+    TempDir dir;
+    writeJpeg(dir.file("t.jpg"), makeRaster(kSide, kSide, 3, [](int, int x, int) { return double(x % 200); }));
+    Triangle triangle = {};
+    const float corners[3][2] = {{0, 0}, {2500, 0}, {0, 4}};
+    for (int k = 0; k < 3; k++) {
+        triangle.vertices[k].v[0] = corners[k][0];
+        triangle.vertices[k].v[1] = corners[k][1];
+        triangle.vertices[k].t[0] = 0.1f + corners[k][0] / kSide;
+        triangle.vertices[k].t[1] = 0.1f + corners[k][1] / kSide;
+    }
+    const Baked baked = bake(dir, {triangle}, 2 * kTileBytes, 1, 2 * kTileBytes);
+    EXPECT_FALSE(baked.pixels.empty());
+    EXPECT_LT(baked.measured, 8 * kTileBytes);
+}
+
 TEST(NodeDrawingMemory, aTextureThatANodeRepeatsIsReadInPartsToo) {
     // a floor that repeats the whole texture: it is read once, every tile of it, and made smaller
     TempDir dir;

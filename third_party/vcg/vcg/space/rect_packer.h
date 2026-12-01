@@ -26,6 +26,9 @@
 #include <stdio.h>
 #include <assert.h>
 #include <algorithm>
+#include <cstdlib>
+#include <memory>
+#include <new>
 #include <vector>
 #include <ctime>
 #include <vcg/space/box2.h>
@@ -263,7 +266,12 @@ static bool PackInt(const std::vector<vcg::Point2i> & sizes, // the sizes of the
 	int i, j, x, y;
 
 	posiz.resize(n, Point2i(-1, -1));
-	std::vector<int> grid(gridSize, 0);			// Creazione griglia
+	// The grid is zeroed by calloc, which maps the pages of a large one as they are written: it takes the
+	// memory of the part that the rectangles cover, and not of the whole container (hundreds of megabytes)
+	const std::unique_ptr<int, void (*)(void *)> cells(static_cast<int *>(std::calloc(size_t(gridSize), sizeof(int))), std::free);
+	if (!cells)
+		throw std::bad_alloc();
+	int *grid = cells.get();			// Creazione griglia
 
 #define Grid(q,w)	(grid[(q)+(w)*max_size[0]])
 
