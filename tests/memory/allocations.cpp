@@ -21,6 +21,7 @@ std::atomic<uint64_t> allocated{0};
 std::atomic<uint64_t> peak{0};
 
 constexpr long kNever = -1;
+constexpr size_t kMost = size_t(1) << (sizeof(size_t) > 4 ? 38 : 31);
 thread_local long failAfter = kNever;
 thread_local bool failEvery = false;
 
@@ -31,6 +32,10 @@ void* allocate(size_t size) {
     if (failEvery)
         return nullptr;
     if (failAfter != kNever && failAfter-- == 0)
+        return nullptr;
+    // more than any machine gives: the sanitizers end the program for it, and a system that promises memory it does
+    // not have would give it
+    if (size > kMost)
         return nullptr;
     void* block = std::malloc(size + kHeader);
     if (!block)
