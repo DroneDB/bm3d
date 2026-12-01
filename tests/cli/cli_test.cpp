@@ -296,6 +296,31 @@ TEST(CliExitCodes, aBinaryStlOfHugeCoordinatesExitsWithTwoAtOnce) {
 }
 
 // The model is read, and its triangles cannot be divided into nodes: the failure is of the build
+// The model is far from the first vertex, which is a stray one at 0 0 0: nothing the user wrote on the
+// command line can mend it, so it is the input's fault (it was a build failure, exit code 1)
+TEST(CliExitCodes, aModelFarFromItsFirstVertexExitsWithTwoAndSaysToMoveIt) {
+    Folders f;
+    writeTextFile(f.in / "stray.obj", "v 0 0 0\nv 1200133.5 8179735.5 47.5\nv 1200134.5 8179735.5 47.5\nv 1200133.5 8179736.5 47.5\nf 2 3 4\n");
+    const ProcessResult r = runBm3d({f.input("stray.obj"), f.output()});
+    EXPECT_EQ(r.exitCode, 2) << r.output();
+    EXPECT_NE(r.err.find("invalid input"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("far from the first vertex"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("Move the model"), std::string::npos) << r.err;
+    for (const char* word : {"-T", "-G", "Quantiziation"})
+        EXPECT_EQ(r.err.find(word), std::string::npos) << word << "\n" << r.err;
+    EXPECT_TRUE(f.dir.list("out").empty());
+}
+
+// The same model with its first vertex on it builds, and the program says nothing of it
+TEST(CliExitCodes, aModelFarFromZeroWhoseFirstVertexIsOnItIsBuilt) {
+    Folders f;
+    writeTextFile(f.in / "survey.obj", "v 1200133.5 8179735.5 47.5\nv 1200134.5 8179735.5 47.5\nv 1200133.5 8179736.5 47.5\nf 1 2 3\n");
+    const ProcessResult r = runBm3d({f.input("survey.obj"), f.output()});
+    EXPECT_EQ(r.exitCode, 0) << r.output();
+    EXPECT_TRUE(r.err.empty()) << r.err;
+    EXPECT_NE(readMetadata(pathFromUtf8(f.output())).find("\"bm3dOrigin\":[1200133,8179735,0]"), std::string::npos);
+}
+
 TEST(CliExitCodes, aBuildThatFailsAfterTheInputIsReadExitsWithOneAndWritesNoOutput) {
     Folders f;
     std::string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";

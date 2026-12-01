@@ -165,4 +165,59 @@ TEST(Metadata, theNumbersAreTheShortestThatReadBackAsTheSameFloat) {
     EXPECT_NE(block.find("-1234.5"), std::string::npos) << block;
 }
 
+// A model that has no origin has the block it had before the origin existed
+TEST(MetadataOrigin, aSourceWithoutAnOriginHasNoMemberForItAndTheBoundsAsFloats) {
+    SourceInfo source = exampleSource();
+    source.boundsMin[0] = 0.1f;
+    source.boundsMax[2] = 47.5f;
+    const std::string block = composeMetadata("g", {}, source, {});
+    EXPECT_EQ(block.find("bm3dOrigin"), std::string::npos) << block;
+    EXPECT_NE(block.find("\"bounds\":{\"min\":[0.1,0,0],\"max\":[1,1,47.5]}}"), std::string::npos) << block;
+}
+
+// The member comes after the source and before the members of the caller; the bounds of the axes
+// that have an origin are doubles in the coordinates of the input, the others as they were
+TEST(MetadataOrigin, theMemberFollowsTheSourceAndItsBoundsAreInTheCoordinatesOfTheInput) {
+    SourceInfo source = exampleSource();
+    source.origin[0] = 1200133;
+    source.origin[1] = -8179735;
+    source.boundsMin[0] = -0.0625f;
+    source.boundsMin[1] = 0.1f;
+    source.boundsMin[2] = 47.5f;
+    source.boundsMax[0] = 100.5f;
+    source.boundsMax[1] = 0;
+    source.boundsMax[2] = 91.6f;
+    const std::string block = composeMetadata("g", {}, source, membersOf("{\"project\":1}"));
+    EXPECT_EQ(bm3d::jsonObjectError(block), "");
+    // 0.1f is 0.10000000149011612: the bound is that double plus the origin, not the text 0.1
+    EXPECT_NE(block.find("\"bounds\":{\"min\":[1200132.9375,-8179734.8999999985,47.5],\"max\":[1200233.5,-8179735,91.6]}}"),
+              std::string::npos)
+        << block;
+    EXPECT_NE(block.find("},\"bm3dOrigin\":[1200133,-8179735,0],\"project\":1}"), std::string::npos) << block;
+}
+
+TEST(MetadataOrigin, theNumbersOfTheOriginAreIntegersThatPrintAsSuch) {
+    SourceInfo source = exampleSource();
+    source.origin[0] = 1200133;
+    source.origin[1] = 8179735;
+    const std::string block = composeMetadata("g", {}, source, {});
+    EXPECT_NE(block.find("\"bm3dOrigin\":[1200133,8179735,0]}"), std::string::npos) << block;
+    EXPECT_EQ(block.find("-0"), std::string::npos) << block;
+    EXPECT_EQ(block.find("e+"), std::string::npos) << block;
+}
+
+// A bound that cancels the origin is 0, not -0
+TEST(MetadataOrigin, aBoundOfZeroInInputCoordinatesIsWrittenZero) {
+    SourceInfo source = exampleSource();
+    source.origin[0] = -10000;
+    source.boundsMin[0] = 10000;
+    const std::string block = composeMetadata("g", {}, source, {});
+    EXPECT_NE(block.find("\"min\":[0,"), std::string::npos) << block;
+}
+
+TEST(MetadataOrigin, aCallerCannotWriteTheMemberItself) {
+    std::vector<JsonMember> members;
+    EXPECT_NE(parseExtraMetadata("{\"bm3dOrigin\":[0,0,0]}", members), "");
+}
+
 }  // namespace

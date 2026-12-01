@@ -85,6 +85,27 @@ class ReaderTest(unittest.TestCase):
                 with open(path[:-len(".bm3d")] + ".sha256") as handle:
                     self.assertEqual(hash_, handle.read().split()[0])
 
+    def test_the_metadata_of_a_model_built_around_its_first_vertex_has_the_origin_and_the_hash_ignores_it(self):
+        with open(self.terrain, "rb") as handle:
+            data = bytearray(handle.read())
+        offset, length = struct.unpack_from("<QQ", data, 64)
+        self.assertEqual(offset + length, len(data), "the block is the last bytes of the file")
+        block = b'{"generator":"bm3d 1.2.0","source":{"name":"survey.obj"},"bm3dOrigin":[1200133,8179735,0],"project":7}'
+        data[offset:] = block
+        struct.pack_into("<Q", data, 72, len(block))
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "survey.bm3d")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            metadata = dump.Bm3dFile(path).metadata()
+        self.assertEqual(metadata["bm3dOrigin"], [1200133, 8179735, 0])
+        self.assertEqual(metadata["project"], 7)
+        with open(self.terrain, "rb") as handle:
+            self.assertEqual(dump.content_hash(bytes(data)), dump.content_hash(handle.read()))
+
+    def test_a_model_without_an_origin_has_no_member_for_it(self):
+        self.assertNotIn("bm3dOrigin", dump.Bm3dFile(self.terrain).metadata())
+
     def test_a_sphere_of_the_header_that_is_not_finite_is_a_bad_sphere(self):
         for at, value in ((108, NAN), (112, INF), (116, -INF), (120, NAN), (120, INF)):
             with self.subTest(at=at, value=value):

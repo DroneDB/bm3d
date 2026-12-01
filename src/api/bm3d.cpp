@@ -80,7 +80,7 @@ void requireInput(const std::string& input) {
 
 }  // namespace
 
-void build(const std::filesystem::path& input, const std::filesystem::path& output, const BuildOptions& options) {
+BuildResult build(const std::filesystem::path& input, const std::filesystem::path& output, const BuildOptions& options) {
     if (options.threads < 0 || options.threads > kMaxThreads)
         throw Error(ErrorKind::InvalidArgument,
                     "threads must be from 1 to " + std::to_string(kMaxThreads) + ", or 0 for one per core");
@@ -109,7 +109,12 @@ void build(const std::filesystem::path& input, const std::filesystem::path& outp
         // Use "C" numeric locale for this operation only.
         NumericLocaleGuard numericLocaleGuard;
 
-        detail::BuildPipeline(detail::BuildSettings(), options.logger).build(inputPath, outputPath, options.threads, extraMetadata);
+        const detail::InputOrigin origin = detail::BuildPipeline(detail::BuildSettings(), options.logger)
+                                               .build(inputPath, outputPath, options.threads, extraMetadata);
+        BuildResult result;
+        for (int k = 0; k < 3; ++k)
+            result.origin[k] = origin.axis(k);
+        return result;
     } catch (...) {
         detail::rethrowAsApiError();
     }

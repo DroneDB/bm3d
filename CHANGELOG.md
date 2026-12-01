@@ -2,6 +2,37 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
+## Unreleased
+
+Models with projected coordinates are built, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 are the same, metadata included.
+
+- **Models far from 0 are built.** A survey in a projected system has a first vertex like
+  `1200133.06 8179735.03 47.5`, where a float has steps of 0.125: the loaders stored the positions as
+  floats as read, the vertices of a model fell on the same few values, and the builder refused the model
+  ("Quantiziation is too severe", naming two options bm3d does not have). Now each axis whose first
+  coordinate (the first `v` line of an OBJ, the first element of a PLY, the first vertex of the first
+  facet of an STL) is 10000 or more from 0 has an origin, the floor of that coordinate, which the
+  loaders subtract from every position in double before the conversion to float; an axis below 10000 has
+  an origin of 0, and its positions get no arithmetic at all. Vertices 0.01 apart stay apart at the
+  distance of that example. Normals, texture coordinates and colours are not touched. The metadata block
+  has the origin as `"bm3dOrigin":[x, y, z]` (after `source`, only when it is not 0 on every axis) and
+  `source.bounds` is in the coordinates of the input, written in double precision on the axes that have
+  an origin (`docs/FORMAT.md`, section 7). `dump.py --metadata` and `loadMetadata` of the viewer return
+  the member. A model that is near 0 has no member and the metadata it had.
+- **A binary STL and a PLY of `float` coordinates far from 0 give a warning.** Such a file holds 32 bit
+  positions, which lost their precision before the builder saw them: it builds the model and says, once
+  for the build, that it cannot recover it.
+- **The precision check is an invalid input (exit code 2, was 1).** A model that is far from its first
+  vertex, or from 0 on an axis where the first vertex is near it (a stray vertex at 0 0 0 of a model at
+  1200133 8179735), has too few bits left to be told apart, which no origin mends. The build ends with
+  the input error and a message that says the model is far from the first vertex or from the origin and
+  that the model has to be moved, where it was a build failure (exit code 1) with a message about the
+  options `-T` and `-G`. The check is made once, on the mesh as it is read, and not again at each level.
+  **A program that maps exit code 1 to a failure of the machine will see 2 for this input.**
+- **`build()` returns `BuildResult`.** The origin of the build, `double origin[3]`, in the units of the
+  input: the position in the input is the position in the file plus it. It was `void`; a caller that
+  ignores the return value is not changed.
+
 ## 1.1.4
 
 The viewer applies a new target error without the camera moving. The files the builder writes are the same, and the builder is unchanged; its version follows the release.

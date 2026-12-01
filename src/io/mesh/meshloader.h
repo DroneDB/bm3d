@@ -21,6 +21,7 @@ for more details.
 #include <string>
 #include <cstdint>
 #include <vector>
+#include "input_origin.h"
 #include "trianglesoup.h"
 
 class LoadTexture {
@@ -44,6 +45,16 @@ class MeshLoader {
 public:
 	MeshLoader(): has_colors(false), has_normals(false), has_textures(false) {}
 	virtual ~MeshLoader() {}
+	MeshLoader(const MeshLoader &) = delete;
+	MeshLoader &operator=(const MeshLoader &) = delete;
+
+	//What the loader shares with the others of the same build, given before it reads: the origin
+	//that the positions of all the files are placed relative to (the first position read sets it).
+	//A loader that is not attached keeps an origin of its own.
+	void attach(bm3d::detail::InputOrigin *sharedOrigin) {
+		if(sharedOrigin)
+			origin_ = sharedOrigin;
+	}
 
 	virtual void setMaxMemory(uint64_t max_memory) = 0;
 	//returns actual number of triangles to pointers, memory must be allocated //if null, ignore.
@@ -55,6 +66,9 @@ public:
 	//corner of a face has, rather than of vertices, which vary over the surface; once the whole mesh
 	//has been read
 	virtual bool hasFaceColors() const { return false; }
+	//Whether the file stores the coordinates of the positions as 32 bit floats, once the loader has
+	//been made: what it lost of a position far from the origin is not in the file to be found
+	virtual bool storesSinglePrecisionPositions() const { return false; }
 	//the vertices the file defines, once the whole mesh has been read (an STL file repeats a vertex
 	//for each of the triangles that has it, and defines three for each)
 	virtual uint64_t vertexCount() const = 0;
@@ -66,6 +80,9 @@ public:
 	void setTextureOffset(int offset) { texOffset = offset; }
 
 protected:
+	//the origin positions are placed relative to (see InputOrigin::place)
+	bm3d::detail::InputOrigin &origin() { return *origin_; }
+
 	std::vector<LoadTexture> texture_filenames;
 	int texOffset = 0;
 	bool has_colors;
@@ -74,6 +91,10 @@ protected:
 
 	void sanitizeTextureFilepath (std::string &textureFilepath);
 	void resolveTextureFilepath (const std::string &modelFilepath, std::string &textureFilepath);
+
+private:
+	bm3d::detail::InputOrigin ownOrigin_;
+	bm3d::detail::InputOrigin *origin_ = &ownOrigin_;
 };
 
 #endif // BM3D_MESHLOADER_H

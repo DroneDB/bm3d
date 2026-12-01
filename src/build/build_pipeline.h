@@ -15,6 +15,7 @@
 #include "fallback_policy.h"
 #include "../common/logger.h"
 #include "../format/json_object.h"
+#include "../io/mesh/input_origin.h"
 #include "../io/mesh/mesh_loader_registry.h"
 
 class StreamSoup;
@@ -27,8 +28,16 @@ namespace bm3d::detail {
 //memory or scratch space that ran out (ScratchError, std::bad_alloc).
 class BuildPipeline {
 public:
+	//What the tries of one build share: what the build found out about the input that must not be said twice.
+	struct Run {
+		//what the positions of the model are relative to, as the last try read the input
+		InputOrigin origin;
+		//the warning about a file of single precision positions has been given
+		bool precisionWarned = false;
+	};
+
 	//One try at the build, given the settings of the try. It throws what a try that fails throws.
-	using TryFunction = std::function<void(const Attempt &)>;
+	using TryFunction = std::function<void(const Attempt &, Run &)>;
 
 	//logger gets the warnings (see Logger). The loaders of `loaders` read the input; it must outlive the pipeline.
 	//makeTry: what makes a try, for a test of the retries that has no input which fails in the way
@@ -41,8 +50,9 @@ public:
 	//keep busy, 0 for one per core. extraMetadata: the members to store in the metadata block after
 	//the ones bm3d writes. The output is written under another name and renamed when it is complete:
 	//nothing is left at its name when the build fails, and a file that was there is left alone.
-	void build(const std::string &input, const std::string &output, int threads,
-	           const std::vector<bm3d::JsonMember> &extraMetadata) const;
+	//Returns the origin the positions of the model are relative to (see InputOrigin).
+	InputOrigin build(const std::string &input, const std::string &output, int threads,
+	                  const std::vector<bm3d::JsonMember> &extraMetadata) const;
 
 	//What is wrong with the members to store in the metadata block, or an empty string: that they
 	//make a block that does not fit in a file whatever the input is (the smallest block bm3d writes,
@@ -53,7 +63,10 @@ private:
 	//One try. Each try that fails leaves nothing behind: it fails while building the hierarchy, and
 	//its scratch files and partial outputs go with it, so the next one starts from scratch.
 	void buildOnce(const std::string &input, const std::string &output, const Attempt &attempt,
-	               const std::vector<bm3d::JsonMember> &extraMetadata) const;
+	               const std::vector<bm3d::JsonMember> &extraMetadata, Run &run) const;
+	//A file that stores its positions in single precision cannot give back what it lost of a position
+	//far from the origin: says so, once in a build, whichever try finds it
+	void warnOfSinglePrecision(const std::string &input, const StreamSoup &stream, Run &run) const;
 	//The metadata block: the settings that made the file, and what was read of the input. It is not
 	//part of the content identity of the file (docs/FORMAT.md). Throws ArgumentError when it does not fit
 	//in a file, which is the fault of the extra members, since the rest is a few hundred bytes.

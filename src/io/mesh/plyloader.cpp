@@ -233,6 +233,9 @@ void PlyLoader::init() {
 	for(int k = 0; k < 3; k++)
 		if(!addVertexScalar(pf, coordinateNames[k], T_DOUBLE, offsetof(PlyVertex, v[0]) + k*sizeof(double)))
 			throw bm3d::detail::Error("ply file " + filename + " has no x, y and z coordinates for its vertices");
+	for(const char *name: coordinateNames)
+		if(findProperty(pf, "vertex", name)->tipo == T_FLOAT)
+			single_precision_positions = true;
 
 	//the colour, when the file has a red of a colour type; the alpha is optional: a vertex without one
 	//is opaque (see cacheVertices). Each channel is scaled by the full intensity of its own type.
@@ -302,9 +305,7 @@ void PlyLoader::cacheVertices() {
 	for(uint64_t i = 0; i < n_vertices; i++) {
 		Vertex &v = vertices[i];
 		readElement(&vertex, "vertex", i, n_vertices);
-		for(int k = 0; k < 3; k++)
-			v.v[k] = (float)vertex.v[k];
-		bm3d::detail::requireFinite(v.v, [&]() {
+		origin().place(vertex.v, v.v, [&]() {
 			return "vertex " + std::to_string(i) + " of ply file " + filename;
 		});
 		if(has_colors)

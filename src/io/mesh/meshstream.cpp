@@ -46,12 +46,14 @@ std::unique_ptr<MeshLoader> Stream::getLoader(const std::string &file, const std
 	context.materialLibrary = material;
 	context.scratchPrefix = cache_prefix + "_plyvertex";
 	context.logger = logger;
+	context.origin = &input_origin;
 	return registry.create(file, context);
 }
 
 void Stream::load(MeshLoader *loader) {
 	loadMesh(loader);
 	vertex_count += loader->vertexCount();
+	single_precision_positions |= loader->storesSinglePrecisionPositions();
 	has_colors &= loader->hasColors();
 	has_face_colors &= loader->hasFaceColors();
 	has_normals &= loader->hasNormals();

@@ -376,14 +376,32 @@ there is no block, and a reader treats it as the empty object. A writer refuses 
 1 MiB (1 048 576 bytes), with a message that gives the length, and does not write the file; a reader
 accepts a block of up to 1 MiB and MAY refuse a larger one.
 
-Reserved keys, written by the builder (all three are always written by a version 1 writer, and a reader
-does not require them):
+Reserved keys, written by the builder (the first three are always written by a version 1 writer, and a reader
+does not require any of them):
 
 | Key | Type | Meaning |
 |---|---|---|
 | `generator` | string | the program and its version, `"bm3d 1.0.0"` |
 | `buildOptions` | object | the settings of the build, for information; a reader does not interpret them. The writer of version 1 records `threads`, `nodeFaces`, `topNodeFaces`, `textureQuality`, `maxNodeTextureSide`, `scaling`, `adaptive`, `skipLevels`, `errorQ`, `normalBits`, `lumaBits`, `chromaBits`, `alphaBits` and `texStep` (numbers) |
-| `source` | object | `name` (string, the file name of the input without its directory), `vertices` and `faces` (integers, the counts of the input mesh as it was read, triangles after triangulation), `bounds` (`{"min": [x, y, z], "max": [x, y, z]}`, the bounding box of the input in its own units) |
+| `source` | object | `name` (string, the file name of the input without its directory), `vertices` and `faces` (integers, the counts of the input mesh as it was read, triangles after triangulation), `bounds` (`{"min": [x, y, z], "max": [x, y, z]}`, the bounding box of the input in its own units, that is, with the origin of `bm3dOrigin` added back) |
+| `bm3dOrigin` | array of three numbers | written only when the origin is not 0 on every axis; see below |
+
+**The origin.** A model whose coordinates are far from 0 (a survey in a projected system has a first vertex like
+`1200133.06 8179735.03 47.5`) has positions that a 32 bit float cannot tell apart: they are 0.125 apart at that size.
+The builder therefore stores the positions relative to an origin it takes from the input. `bm3dOrigin` is `[x, y, z]`,
+in the units of the input, and **the position of a vertex in the input is the position the file stores plus
+the origin**: a reader that draws the model where the input has it adds it to the positions, one that does not
+know it draws the model around 0. The origin is the floor of the coordinate of the first vertex of the input
+on each axis where its absolute value is 10000 or more, and 0 on the others (the first vertex is the first
+`v` line of an OBJ, the first element of the vertex list of a PLY, the first vertex of the first facet of an
+STL). The numbers are whole, written as JSON integers (`1200133`, `0`, never `-0`). The member follows
+`source` and comes before the keys a caller supplied. When the origin is 0 on all three axes the member is
+absent, and the block is what it was before the member existed. Each axis of the origin that is not 0 is
+also written into `source.bounds` as a number of double precision (the bound the file stores, taken
+exactly, plus the origin); the axes whose origin is 0 are written as before.
+
+The origin is in the metadata block, so it is not part of the content identity (section 9); the positions the file stores,
+which are relative to it, are.
 
 **Extra keys.** The `--metadata <file>` option of the command line (and of the library, where it has one) supplies a JSON
 object whose members are copied as members of the top-level object, after the reserved ones, in their

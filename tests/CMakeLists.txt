@@ -87,6 +87,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/format_writer_reader_test.cpp
     unit/image_alpha_test.cpp
     unit/image_codecs_test.cpp
+    unit/input_origin_test.cpp
     unit/input_reader_test.cpp
     unit/json_object_test.cpp
     unit/mesh_loader_registry_test.cpp
@@ -109,6 +110,7 @@ bm3d_add_tests(bm3d_integration_tests integration
     integration/leaf_precision_test.cpp
     integration/logger_test.cpp
     integration/mesh_formats_test.cpp
+    integration/projected_coordinates_test.cpp
     integration/simplified_levels_test.cpp
     integration/texture_formats_test.cpp
     integration/texture_repeat_test.cpp

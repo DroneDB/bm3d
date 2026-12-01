@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "input_origin.h"
 #include "meshloader.h"
 #include "../../common/logger.h"
 
@@ -25,6 +26,9 @@ struct MeshLoaderContext {
 	std::string scratchPrefix;
 	//where the warnings of a loader go
 	Logger logger;
+	//what the loaders of one build share (see MeshLoader::attach): the origin their positions are
+	//placed relative to. Null: none.
+	InputOrigin *origin = nullptr;
 };
 
 class MeshLoaderRegistry {

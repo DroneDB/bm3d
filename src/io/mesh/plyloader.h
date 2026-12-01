@@ -44,12 +44,15 @@ public:
 	uint32_t getTriangles(uint32_t size, Triangle *buffer);
 
 	uint64_t vertexCount() const override { return n_vertices; }
+	//a coordinate of the vertices, any of the three, is a float of 32 bits in the file
+	bool storesSinglePrecisionPositions() const override { return single_precision_positions; }
 	uint32_t nTriangles() { return n_triangles; }
 private:
 	std::string filename;
 	vcg::ply::PlyFile pf;
 	bool has_vertex_tex_coords = false;
 	bool has_face_tex_coords = false;
+	bool single_precision_positions = false;
 	//the value of each colour channel (red, green, blue, alpha) that is full intensity, from its type
 	//in the file: 255 for an uchar, 1 for a float (see colourFullScale)
 	double colour_full_scale[4] = {255, 255, 255, 255};

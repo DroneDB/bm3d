@@ -13,6 +13,7 @@
 #include "kdtree.h"
 #include "model_builder.h"
 #include "../common/error.h"
+#include "../common/numeric.h"
 #include "../common/pathutil.h"
 #include "../format/bm3d_writer.h"
 #include "../format/format_error.h"
@@ -34,6 +35,7 @@ SourceInfo sourceOf(const std::string &input, StreamSoup *stream) {
 	for(int k = 0; k < 3; k++) {
 		source.boundsMin[k] = stream->box.min[k];
 		source.boundsMax[k] = stream->box.max[k];
+		source.origin[k] = stream->origin().axis(k);
 	}
 	return source;
 }
@@ -85,8 +87,19 @@ std::string BuildPipeline::metadataProblem(const std::vector<bm3d::JsonMember> &
 	return std::string();
 }
 
+void BuildPipeline::warnOfSinglePrecision(const std::string &input, const StreamSoup &stream, Run &run) const {
+	if(run.precisionWarned || stream.origin().isZero() || !stream.hasSinglePrecisionPositions())
+		return;
+	run.precisionWarned = true;
+	const InputOrigin &origin = stream.origin();
+	warn(logger_, "the file " + input + " stores the positions of its vertices in single precision (32 bit floats) and "
+	     "the model is far from 0: it is built around " + shortestText(origin.axis(0)) + " " + shortestText(origin.axis(1)) +
+	     " " + shortestText(origin.axis(2)) + ", but the builder cannot recover the precision that the file lost, so the "
+	     "vertices of the model are no finer than the file has them");
+}
+
 void BuildPipeline::buildOnce(const std::string &input, const std::string &output, const Attempt &attempt,
-                              const std::vector<bm3d::JsonMember> &extraMetadata) const {
+                              const std::vector<bm3d::JsonMember> &extraMetadata, Run &run) const {
 	const uint64_t maxMemory = settings_.buildMemory();
 
 	// Build a somewhat unique base name for cache files.
@@ -107,6 +120,8 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	StreamSoup stream(cacheBase + "_stream", loaders_, logger_);
 	stream.setMaxMemory(maxMemory);
 	readMesh(stream, input);
+	run.origin = stream.origin();
+	warnOfSinglePrecision(input, stream, run);
 
 	VertexLayout layout;
 	layout.normals = true;
@@ -142,18 +157,19 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	model.save(output, metadata);
 }
 
-void BuildPipeline::build(const std::string &input, const std::string &output, int threads,
-                          const std::vector<bm3d::JsonMember> &extraMetadata) const {
+InputOrigin BuildPipeline::build(const std::string &input, const std::string &output, int threads,
+                                 const std::vector<bm3d::JsonMember> &extraMetadata) const {
 	Attempt attempt;
 	attempt.threads = threads > 0 ? threads : int(std::max(1u, std::thread::hardware_concurrency()));
 	attempt.nodeFaces = settings_.nodeFaces;
 	const FallbackPolicy policy(attempt);
-	const TryFunction makeTry = makeTry_ ? makeTry_ : TryFunction([&](const Attempt &next) {
-		buildOnce(input, output, next, extraMetadata);
+	Run run;
+	const TryFunction makeTry = makeTry_ ? makeTry_ : TryFunction([&](const Attempt &next, Run &current) {
+		buildOnce(input, output, next, extraMetadata, current);
 	});
 	for(;;) {
 		try {
-			makeTry(attempt);
+			makeTry(attempt, run);
 			break;
 		} catch(const TexturePackingError &error) {
 			const auto retry = policy.after(attempt, error);
@@ -170,6 +186,7 @@ void BuildPipeline::build(const std::string &input, const std::string &output, i
 
 	for(const std::string &warning: policy.summary(attempt))
 		warn(logger_, warning);
+	return run.origin;
 }
 
 } //namespace

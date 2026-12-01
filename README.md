@@ -126,8 +126,21 @@ workflow runs them.
   15 seconds.
 - Exit codes: 0 the file was written; 1 the build failed after the input was read, or memory or
   scratch space ran out while it was read; 2 the input (the mesh or a texture its materials
-  name) is missing, unreadable or cannot be parsed; 64 wrong command line.
+  name) is missing, unreadable or cannot be parsed, or the model is too far from the first vertex of
+  the file for its parts to be told apart (see below); 64 wrong command line.
 - The output file appears only when the build succeeded.
+
+A model whose coordinates are far from 0, a survey in a projected system with a first vertex like
+`1200133.06 8179735.03 47.5`, is built around a whole number near that first vertex: the loaders
+subtract it, in double, from every position before they store a float, and the file records it as
+`bm3dOrigin` in the metadata block (the position in the input is the position in the file plus the
+origin; `build()` returns it as `BuildResult::origin`). An axis whose first coordinate is less than
+10000 from 0 keeps its origin at 0, so a model near 0 is built as it always was. The model must be
+near its first vertex, or near 0 on the axes where the first vertex is: a first vertex that is away
+from the rest of the model (a stray vertex at 0 0 0 of a model at 1200133 8179735) is the reason a
+model is refused as invalid input, with a message that says to move the model. A binary STL, and a
+PLY whose coordinates are `float`, store positions of 32 bits, which at that distance from 0 are 0.125
+apart: the build goes on with a warning that says the precision the file lost cannot be recovered.
 
 ## 5. Format and viewer
 

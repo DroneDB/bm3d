@@ -44,7 +44,7 @@ Outcome outcomeOf(const std::function<void(size_t, const Attempt&)>& tryOf, int 
     settings.nodeFaces = nodeFaces;
     const BuildPipeline pipeline(
         settings, [&](const std::string& message) { result.warnings.push_back(message); },
-        MeshLoaderRegistry::standard(), [&](const Attempt& attempt) {
+        MeshLoaderRegistry::standard(), [&](const Attempt& attempt, BuildPipeline::Run&) {
             result.attempts.push_back(attempt);
             tryOf(result.attempts.size() - 1, attempt);
         });
@@ -190,6 +190,39 @@ TEST(BuildPipelineRetries, aNodeOfFacesOfManyColoursIsBuiltAgainWithSmallerNodes
     const Bm3dFile h = readBm3dFile(dir.file("many.bm3d"));
     for (uint32_t node = 0; node + 1 < h.nNodes; node++)
         EXPECT_LE(readNode(dir.file("many.bm3d"), node).positions.size(), 60000u) << "node " << node;
+}
+
+// The mesh is read again for each try, and a file of single precision positions far from 0 is the
+// same file in each: the warning that says so is one for the build
+TEST(BuildPipelineRetries, theWarningOfSinglePrecisionPositionsIsGivenOnceWhateverTheNumberOfTries) {
+    TempDir dir;
+    // the wave of the test above, 128 units across at a projected position: a float has a step of
+    // 0.125 there, so the vertices a unit apart are kept
+    auto triangles = waveTriangles(128);
+    for (auto& t : triangles)
+        for (auto& c : t) {
+            c[0] = c[0] * 128 + 1200133.0f;
+            c[1] = c[1] * 128 + 8179735.0f;
+            c[2] = c[2] * 128 + 47.0f;
+        }
+    std::vector<uint16_t> attributes;
+    for (size_t i = 0; i < triangles.size(); i++)
+        attributes.push_back(uint16_t(0x8000 | (i * 7919 % 0x8000)));
+    writeBinaryFile(dir.file("many.stl"), binaryStl(triangles, std::string("Materialise COLOR=") + char(200) +
+                                                                   char(100) + char(50) + char(32),
+                                                    attributes));
+    BuildSettings settings;
+    settings.nodeFaces = 32768;
+    std::vector<std::string> warnings;
+    const BuildPipeline pipeline(settings, [&](const std::string& message) { warnings.push_back(message); });
+    ASSERT_NO_THROW(pipeline.build(pathToUtf8(dir.file("many.stl")), pathToUtf8(dir.file("many.bm3d")), 2, {}));
+    int precision = 0, retried = 0;
+    for (const std::string& warning : warnings) {
+        precision += warning.find("single precision") != std::string::npos;
+        retried += warning.find("instead of 32768") != std::string::npos;
+    }
+    EXPECT_EQ(precision, 1);
+    EXPECT_EQ(retried, 1) << "the build was not tried again: the test does not test what it says";
 }
 
 }  // namespace

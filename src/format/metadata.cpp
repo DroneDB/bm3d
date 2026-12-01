@@ -7,6 +7,7 @@
 #include <set>
 
 #include "../common/error.h"
+#include "../common/numeric.h"
 
 namespace bm3d::detail {
 
@@ -90,8 +91,22 @@ std::string number(uint64_t value) {
     return std::to_string(value);
 }
 
-std::string triple(const float (&v)[3]) {
+std::string number(double value) {
+    return shortestText(value);
+}
+
+std::string triple(const double (&v)[3]) {
     return "[" + number(v[0]) + "," + number(v[1]) + "," + number(v[2]) + "]";
+}
+
+// The bounds of one side of the box in the input's coordinates. An axis that has no origin is the
+// float as it always was written; one that has is a double, the float taken exactly and the origin
+// added, since a float of 1200133.06 holds no finer step than 0.125.
+std::string bounds(const float (&v)[3], const double (&origin)[3]) {
+    std::string out = "[";
+    for (int k = 0; k < 3; k++)
+        out += (k ? "," : "") + (origin[k] == 0 ? number(v[k]) : number(double(v[k]) + origin[k]));
+    return out + "]";
 }
 
 }  // namespace
@@ -125,8 +140,10 @@ std::string composeMetadata(const std::string& generator, const std::vector<Buil
         out += (i ? "," : "") + quote(o.name) + ":" + (o.isReal ? number(o.real) : std::to_string(o.integer));
     }
     out += "},\"source\":{\"name\":" + quote(source.name) + ",\"vertices\":" + number(source.vertices) +
-           ",\"faces\":" + number(source.faces) + ",\"bounds\":{\"min\":" + triple(source.boundsMin) +
-           ",\"max\":" + triple(source.boundsMax) + "}}";
+           ",\"faces\":" + number(source.faces) + ",\"bounds\":{\"min\":" + bounds(source.boundsMin, source.origin) +
+           ",\"max\":" + bounds(source.boundsMax, source.origin) + "}}";
+    if (source.origin[0] != 0 || source.origin[1] != 0 || source.origin[2] != 0)
+        out += ",\"bm3dOrigin\":" + triple(source.origin);
     for (const JsonMember& member : extras)
         out += "," + member.rawName + ":" + member.rawValue;
     return out + "}";

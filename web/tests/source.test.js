@@ -114,6 +114,19 @@ describe('loadMetadata', () => {
 		expect(get(server)[0]).toBe('bytes=0-127');
 	});
 
+	it('returns the origin of a model that was built around its first vertex, and the members it does not know', async () => {
+		const metadata = { generator: 'bm3d 1.2.0', source: { name: 'survey.obj', vertices: 94, faces: 56 }, bm3dOrigin: [1200133, 8179735, 0], project: 7 };
+		const server = await serve(model({}, (spec) => (spec.metadata = metadata)));
+		const loaded = await loadMetadata(`${server.url}/model.bm3d`);
+		expect(loaded.bm3dOrigin).toEqual([1200133, 8179735, 0]);
+		expect(loaded).toEqual(metadata);
+	});
+
+	it('has no origin for a model that has none', async () => {
+		const server = await serve(model());
+		expect((await loadMetadata(`${server.url}/model.bm3d`)).bm3dOrigin).toBeUndefined();
+	});
+
 	it('reports a block that is not JSON', async () => {
 		const server = await serve(model({}, (spec) => (spec.metadata = 'not json')));
 		await expect(loadMetadata(`${server.url}/model.bm3d`)).rejects.toMatchObject({ code: ErrorCode.BAD_METADATA });

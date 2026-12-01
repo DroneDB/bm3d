@@ -45,6 +45,11 @@ public:
 	std::vector<LoadTexture> textures;
 	//the vertices the loaded files define
 	uint64_t vertexCount() const { return vertex_count; }
+	//what the positions of the stream are relative to: the position in the input is the position
+	//here plus this (see InputOrigin)
+	const bm3d::detail::InputOrigin &origin() const { return input_origin; }
+	//whether a file loaded stores its coordinates as floats of 32 bits (see MeshLoader)
+	bool hasSinglePrecisionPositions() const { return single_precision_positions; }
 
 	//cachePrefix: where the loaders that need a scratch file put it (see VirtualMemory), the prefix
 	//of the stream's own scratch file. The files are read with the loaders of `registry`, which
@@ -74,6 +79,8 @@ protected:
 	const bm3d::detail::MeshLoaderRegistry &registry;
 	bm3d::detail::Logger logger;
 	uint64_t vertex_count = 0;
+	bm3d::detail::InputOrigin input_origin;
+	bool single_precision_positions = false;
 	uint64_t current_triangle;   //used both for loading and streaming
 	uint64_t current_block;
 

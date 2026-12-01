@@ -43,8 +43,12 @@ struct SourceInfo {
     std::string name;  // the file name without its folder, UTF-8
     uint64_t vertices = 0;
     uint64_t faces = 0;
+    // The bounds of the positions as the file stores them: relative to the origin
     float boundsMin[3] = {0, 0, 0};
     float boundsMax[3] = {0, 0, 0};
+    // What the stored positions are relative to, in the units of the input (see InputOrigin). The
+    // bounds written are in the input's coordinates: the bounds above plus this.
+    double origin[3] = {0, 0, 0};
 };
 
 // What is wrong with a metadata block, or an empty string: it is one JSON object in UTF-8 without a
@@ -57,8 +61,8 @@ std::string metadataBlockError(std::string_view block);
 // problem names the key.
 std::string parseExtraMetadata(std::string_view text, std::vector<JsonMember>& members);
 
-// The block: generator, buildOptions and source, then the extra members as they were supplied.
-// Compact, no white space. Throws Error when `extras` holds a reserved or a repeated name.
+// The block: generator, buildOptions and source, then bm3dOrigin when the origin of the source is
+// not 0 on every axis, then the extra members as they were supplied. Compact, no white space. Throws Error when `extras` holds a reserved or a repeated name.
 std::string composeMetadata(const std::string& generator, const std::vector<BuildOption>& options,
                             const SourceInfo& source, const std::vector<JsonMember>& extras);
 

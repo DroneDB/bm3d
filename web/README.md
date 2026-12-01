@@ -100,8 +100,13 @@ drawn, without the camera moving.
 ```js
 import { loadMetadata } from 'bm3d-viewer';
 const metadata = await loadMetadata('https://example.org/models/terrain.bm3d');
-// { generator: 'bm3d 1.0.0', buildOptions: {...}, source: { name, vertices, faces, bounds }, ...extra keys }
+// { generator: 'bm3d 1.2.0', buildOptions: {...}, source: { name, vertices, faces, bounds }, bm3dOrigin, ...extra keys }
 ```
+
+`bm3dOrigin`, `[x, y, z]`, is there when the model was built around a point away from 0 (a projected
+model, whose first vertex is far from 0): the position of a vertex in the input is the position of the
+model plus the origin. The viewer draws the model around 0; a caller that places it in a map adds the
+origin to the position of its object.
 
 It reads the header and the metadata block only. The block is parsed only here; a file with a bad block
 still opens.

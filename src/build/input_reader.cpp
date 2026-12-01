@@ -3,6 +3,7 @@
 
 #include "input_reader.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -20,6 +21,45 @@ namespace {
 //bounding sphere of a model beyond that is not a number and the search for it never ended: that
 //is what a file of random bytes read as floats did.
 const double kMaxModelSize = 1e9;
+
+//How many bits of a float tell the positions of an interval apart: the bits of the mantissa that
+//are left once the distance of the interval from 0 has taken its share. An interval far from 0
+//(1200133 to 1200200, say) is a handful of floats.
+float intervalPrecision(float a, float b) {
+	const float max = std::max(std::fabs(a), std::fabs(b));
+	if(max < 1)
+		return 23;
+	const float diff = std::fabs(b - a);
+	if(diff < 1)
+		return 23;
+	return std::log2(diff) - std::log2(max) + 23;
+}
+
+//The least bits of the three intervals of the box
+float boxFloatPrecision(const vcg::Box3f &box) {
+	float precision = 23;
+	for(int k = 0; k < 3; k++)
+		precision = std::min(precision, intervalPrecision(box.min[k], box.max[k]));
+	return precision;
+}
+
+//The fewest bits of the positions that the builder needs to tell the parts of a model apart
+const float kMinPrecisionBits = 12;
+
+//The positions are relative to the origin the loaders took from the first vertex (see InputOrigin).
+//A model that is far from that point, or from 0 where the first vertex is near it, is a few floats
+//wide whatever the origin is, and neither the kd-tree nor the simplification can work with it. The
+//input is the cause: only the user can move the model.
+void requirePrecision(const StreamSoup &stream, const std::string &input) {
+	if(boxFloatPrecision(stream.box) >= kMinPrecisionBits)
+		return;
+	throw InputError("The model is too far from the first vertex of the file, or from the origin of its coordinates, "
+	                 "for the positions to be told apart: the builder stores each position relative to the first "
+	                 "vertex (rounded down to a whole number on each axis where it is 10000 or more from zero), and "
+	                 "this model is far from it compared with its own size. The first vertex may be a stray one, "
+	                 "away from the model. Move the model so that the first vertex of the file is on it, or so that "
+	                 "its coordinates are near zero, and build again: " + input);
+}
 
 } //namespace
 
@@ -43,6 +83,7 @@ void readMesh(StreamSoup &stream, const std::string &input) {
 		        << "bounding box); the largest that can be built is " << kMaxModelSize << ": " << input;
 		throw InputError(message.str());
 	}
+	requirePrecision(stream, input);
 }
 
 } //namespace

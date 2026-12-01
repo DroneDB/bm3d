@@ -197,10 +197,10 @@ void STLLoader::readFacet(Triangle &triangle) {
 	clear(triangle);
 	for(int k = 0; k < 3; k++) {
 		expectWord("vertex");
-		float *v = triangle.vertices[k].v;
+		double position[3];
 		for(int j = 0; j < 3; j++)
-			v[j] = (float)expectNumber();
-		bm3d::detail::requireFinite(v, [&]() {
+			position[j] = expectNumber();
+		origin().place(position, triangle.vertices[k].v, [&]() {
 			return "vertex " + std::to_string(k) + " of triangle " + std::to_string(current_triangle) + " of stl file " + filename;
 		});
 	}
@@ -243,10 +243,10 @@ uint32_t STLLoader::getTrianglesBinary(uint32_t size, Triangle *buffer) {
 		Triangle &triangle = buffer[i];
 		clear(triangle);
 		for(int t = 0; t < 3; t++) {
-			float *v = triangle.vertices[t].v;
+			double position[3];
 			for(int k = 0; k < 3; k++)
-				v[k] = littleFloat(record + VerticesOffset + 4*(3*t + k));
-			bm3d::detail::requireFinite(v, [&]() {
+				position[k] = littleFloat(record + VerticesOffset + 4*(3*t + k));
+			origin().place(position, triangle.vertices[t].v, [&]() {
 				return "vertex " + std::to_string(t) + " of triangle " + std::to_string(current_triangle) + " of stl file " + filename;
 			});
 		}

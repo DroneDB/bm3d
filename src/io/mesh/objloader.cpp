@@ -283,11 +283,10 @@ void ObjLoader::cacheVertices() {
 			throw Error("error parsing vertex line " + excerpt(line) + " of obj file " + filename +
 			            " (three finite numbers are expected)");
 
-		vertex.v[0] = (float)p[0];
-		vertex.v[1] = (float)p[1];
-		vertex.v[2] = (float)p[2];
-		//parsed finite, but a double beyond the range of a float is an infinity once stored
-		requireFinite(vertex.v, [&]() {
+		//parsed finite, but a double beyond the range of a float is an infinity once stored: refused
+		//by place, which also takes the origin off the position, in double
+		const double position[3] = { p[0], p[1], p[2] };
+		origin().place(position, vertex.v, [&]() {
 			return "vertex " + std::to_string(n_vertices - 1) + " of obj file " + filename;
 		});
 

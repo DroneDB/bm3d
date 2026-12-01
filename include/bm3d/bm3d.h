@@ -53,11 +53,22 @@ struct BuildOptions {
     std::function<void(const std::string& message)> logger;
 };
 
+// What build() tells of the build it did.
+struct BuildResult {
+    // What the positions in the file are relative to, in the units of the input: the position in
+    // the input is the position in the file plus this. A model whose first vertex is far from 0
+    // on an axis (a projected one: 1200133.06 8179735.03 47.5) is stored around a whole number
+    // near that vertex, because a float cannot tell its vertices apart otherwise; the origin
+    // of an axis whose first coordinate is less than 10000 from 0 is 0. The metadata of the file
+    // has it as "bm3dOrigin" unless it is 0 on all axes (docs/FORMAT.md section 7).
+    double origin[3] = {0, 0, 0};
+};
+
 // Builds the model in `input` (.obj, .ply or .stl, with the textures its materials name) into
 // the file `output`, a .bm3d file of the version formatVersion() returns (docs/FORMAT.md). The
 // output is written under a temporary name in its folder, then renamed: it appears only when the
 // build succeeded, and an earlier file of that name is left alone when it fails. Throws Error.
-void build(const std::filesystem::path& input,
+BuildResult build(const std::filesystem::path& input,
            const std::filesystem::path& output,
            const BuildOptions& options = {});
 
