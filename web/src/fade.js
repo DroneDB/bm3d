@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Digipa
+//
+// The fade between levels of detail. A node that replaces patches of its parents does not pop in: it
+// appears over `fade` milliseconds, pixel by pixel (screen-door transparency, so that no blending and no
+// sorting is needed and the depth buffer stays right). Each selected node has a value from 0 to 1: the
+// smallest of the time since it was selected divided by `fade` and the values of its selected parents; the
+// coarsest nodes have the value 1. Each pixel has a threshold of at least 0 and less than 1, from the
+// 8 x 8 Bayer matrix. A patch is drawn at a pixel only if the threshold is less than the value of its node
+// and, when the child of the patch is selected, not less than the value of the child. The values never
+// grow from parent to child, so the thresholds below the value of a child are drawn by the child, those
+// from there to the value of its parent by the parent, and so on up to a node of value 1: every pixel of a
+// surface is drawn by exactly one node, whatever the number of levels that fade together.
+//
+// This file holds the arithmetic and the state of one view of a model; the shader code that applies the
+// thresholds is in fade-material.js and the drawing in instance.js.
+
+export const BAYER_SIZE = 8;
+
+/**
+ * The 8 x 8 Bayer matrix at pixel (`x`, `y`), the integers 0 .. 63, from the recursive definition
+ * M(2n) = 4 M(n) + M(2), M(2) = [[0, 2], [3, 1]] (the shader computes the same, see fade-material.js).
+ */
+export function bayerIndex(x, y) {
+	const two = (a, b) => 2 * (a ^ b) + b;
+	return 16 * two(x & 1, y & 1) + 4 * two((x >> 1) & 1, (y >> 1) & 1) + two((x >> 2) & 1, (y >> 2) & 1);
+}
+
+/** The threshold of a pixel: its matrix value divided by 64, so at least 0 and less than 1. */
+export function bayerThreshold(x, y) {
+	return bayerIndex(x, y) / (BAYER_SIZE * BAYER_SIZE);
+}
+
+/**
+ * The parents of each node, as `{ first, list }`: the parents of node n are `list[first[n]]` ..
+ * `list[first[n + 1] - 1]`, from the table of patches (child, end, texture), `firstPatch` and the sink.
+ */
+export function parentTable(nodeCount, firstPatch, patches, sink) {
+	const first = new Uint32Array(nodeCount + 1);
+	for (let n = 0; n < nodeCount - 1; n++) {
+		for (let p = firstPatch[n]; p < firstPatch[n + 1]; p++) if (patches[p * 3] !== sink) first[patches[p * 3] + 1]++;
+	}
+	for (let n = 0; n < nodeCount; n++) first[n + 1] += first[n];
+	const list = new Uint32Array(first[nodeCount]);
+	const next = first.slice(0, nodeCount);
+	for (let n = 0; n < nodeCount - 1; n++) {
+		for (let p = firstPatch[n]; p < firstPatch[n + 1]; p++) if (patches[p * 3] !== sink) list[next[patches[p * 3]]++] = n;
+	}
+	return { first, list };
+}
+
+/**
+ * The values of the nodes of one view of a model, and when each was selected. A node that stops being
+ * selected, or is dropped and loaded again (its `generation` changes), starts again when it is selected.
+ */
+export class FadeValues {
+	constructor(nodeCount) {
+		this.nodeCount = nodeCount;
+		this.values = new Float64Array(nodeCount);
+		this.since = new Float64Array(nodeCount).fill(-1); // the time the node was selected, -1 when it is not
+		this.generation = new Uint32Array(nodeCount);
+	}
+
+	/**
+	 * Computes the value of each selected node at time `now` (ms) for a fade of `fade` ms. `mesh` gives the
+	 * number of real nodes (`sink`), the roots (`rootCount`), `generation` and the table of the parents.
+	 * Returns whether a value is below 1, that is whether the fade is still going on. A parent comes
+	 * before its children in the file (section 11 of the format), so one pass finds every value.
+	 */
+	update(mesh, selected, now, fade) {
+		const { values, since, generation } = this;
+		const { first, list } = mesh.parents;
+		let fading = false;
+		for (let n = 0; n < mesh.sink; n++) {
+			if (!selected[n]) {
+				since[n] = -1;
+				continue;
+			}
+			if (since[n] < 0 || generation[n] !== mesh.generation[n]) {
+				since[n] = now;
+				generation[n] = mesh.generation[n];
+			}
+			let value = n < mesh.rootCount ? 1 : Math.min(1, Math.max(0, (now - since[n]) / fade));
+			// A parent that is not selected draws nothing: the nodes above it draw its patches, whole
+			for (let k = first[n]; k < first[n + 1]; k++) {
+				const parent = list[k];
+				if (selected[parent] && values[parent] < value) value = values[parent];
+			}
+			values[n] = value;
+			if (value < 1) fading = true;
+		}
+		return fading;
+	}
+}

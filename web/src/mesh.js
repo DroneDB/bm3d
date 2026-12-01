@@ -12,6 +12,7 @@
 import { SlotClaim } from './context.js';
 import { Bm3dError, checkTexture, ErrorCode, textureHasAlpha } from './format.js';
 import { getDecoder } from './decoder-client.js';
+import { parentTable } from './fade.js';
 import { decodeImage, uploadNode, uploadTexture } from './gl-upload.js';
 import { openModelFile } from './model-file.js';
 import { readParts } from './source.js';
@@ -68,7 +69,9 @@ export class Bm3dMesh {
 			if (this.hasUvs) this.nsize[i] += TEXTURE_SIZE_FACTOR * index.textures.length[this.textureOf(i)];
 		}
 
+		this.parentLists = null;
 		this.status = new Uint8Array(n);
+		this.generation = new Uint32Array(n); // changes each time the node is dropped, so that a view can tell a node that came back
 		this.frames = new Uint32Array(n); // the frame in which the view last wanted the node
 		this.errors = new Float32Array(n); // the largest error the view found in the node
 		this.failedUntil = new Float64Array(n); // not asked for before this time (ms), Infinity for good
@@ -82,6 +85,12 @@ export class Bm3dMesh {
 		this.hasCutout = false; // a texture that has arrived has an alpha: the texels it cuts out are not drawn
 
 		this.isReady = true;
+	}
+
+	/** The parents of each node (see parentTable), found when a view first needs them. */
+	get parents() {
+		if (!this.parentLists) this.parentLists = parentTable(this.nodeCount, this.firstPatch, this.patches, this.sink);
+		return this.parentLists;
 	}
 
 	/** The texture of a node: all its patches name the same one. */
@@ -287,6 +296,7 @@ export class Bm3dMesh {
 			context.pending--;
 		}
 		this.status[id] = ABSENT;
+		this.generation[id]++;
 		context.cacheSize -= this.nsize[id];
 		gl.deleteBuffer(this.vbo[id]);
 		gl.deleteBuffer(this.ibo[id]);

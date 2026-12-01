@@ -9,12 +9,19 @@
 // of the nodes that are on the GPU.
 
 import { getContext } from './context.js';
+import { FadeValues } from './fade.js';
 import { matInv, matMul } from './math.js';
 import { PriorityQueue } from './priority-queue.js';
 import { ABSENT, Bm3dMesh, READY } from './mesh.js';
 
 const MAX_BLOCKED = 3;
 const DRAW_BUDGET = 5 * (1 << 20); // vertices (about) drawn in a frame
+const FRAME_INTERVAL = 16; // ms between the updates of a fade where there is no requestAnimationFrame
+
+/** Calls `callback` before the next frame (in a browser), or soon. */
+function nextFrame(callback) {
+	return typeof requestAnimationFrame === 'function' ? requestAnimationFrame(callback) : setTimeout(callback, FRAME_INTERVAL);
+}
 
 export class Instance {
 	constructor(gl) {
@@ -31,6 +38,16 @@ export class Instance {
 		this.nblocked = 0;
 		this.sameResolution = false;
 		this.currentResolution = 0;
+		// The fade between levels (see fade.js): its duration in ms (0: none), the clock and the scheduler it uses
+		// (a test replaces them), and what the last frame found
+		this.fade = 0;
+		this.clock = () => performance.now();
+		this.schedule = nextFrame;
+		this.fadeValues = null; // per node, the values of the frame being drawn, or null when it is drawn without fade
+		this.fadeUniforms = null; // the locations of the uniforms of the fade in the program of the host, set before render()
+		this.fadeState = null;
+		this.fading = false; // whether the last frame is drawn with a fade that is not over
+		this.updateScheduled = false;
 	}
 
 	/** Opens the model at `url`; `onLoad` is called when its index is known, `onError` when it cannot be opened. */
@@ -75,6 +92,9 @@ export class Instance {
 			if (index >= 0) t.context.meshes.splice(index, 1);
 		}
 		t.mesh = null;
+		t.fadeState = null;
+		t.fadeValues = null;
+		t.fading = false;
 	}
 
 	get isReady() {
@@ -266,11 +286,50 @@ export class Instance {
 		return true;
 	}
 
+	/**
+	 * The values of the fade for this frame (see fade.js), and whether it is still going on. The values
+	 * are kept up to date whenever `fade` is on, also for a program that cannot show them, so that a material
+	 * that gets the code later does not start a fade of the whole model; they are used to draw only for a
+	 * program that has the uniforms.
+	 */
+	updateFade() {
+		const t = this;
+		if (!(t.fade > 0)) {
+			t.fadeState = null;
+			t.fadeValues = null;
+			t.fading = false;
+			return;
+		}
+		if (!t.fadeState || t.fadeState.nodeCount !== t.mesh.nodeCount) {
+			t.fadeState = new FadeValues(t.mesh.nodeCount);
+		}
+		const going = t.fadeState.update(t.mesh, t.selected, t.clock(), t.fade);
+		t.fadeValues = t.fadeUniforms ? t.fadeState.values : null;
+		t.fading = going && t.fadeValues !== null;
+	}
+
+	/**
+	 * While a fade is going on, `onUpdate` is called for every frame, before the next one is drawn: the host that
+	 * draws when it is told to draws the next step. Never from inside render(): a host that draws at once
+	 * in `onUpdate` would call render() again from it.
+	 */
+	scheduleUpdate() {
+		const t = this;
+		if (!t.fading || !t.onUpdate || t.updateScheduled) return;
+		t.updateScheduled = true;
+		t.schedule(() => {
+			t.updateScheduled = false;
+			if (t.mesh && t.onUpdate) t.onUpdate();
+		});
+	}
+
 	renderNodes() {
 		const t = this;
 		const m = t.mesh;
 		const gl = t.gl;
 		const attr = t.attributes;
+		const values = t.fadeValues;
+		const uniforms = t.fadeUniforms;
 
 		const vertexEnabled = gl.getVertexAttrib(attr.position, gl.VERTEX_ATTRIB_ARRAY_ENABLED);
 		const normalEnabled = attr.normal >= 0 ? gl.getVertexAttrib(attr.normal, gl.VERTEX_ATTRIB_ARRAY_ENABLED) : false;
@@ -279,79 +338,116 @@ export class Instance {
 
 		let rendered = 0;
 		let lastTexture = -1;
+		// What the program of the host holds for the two uniforms of the fade: the neutral values, which it has
+		// before the first draw call and gets back after the last one
+		let fadeSet = 1;
+		let childSet = 0;
 
 		t.realError = 0.0;
-		for (let n = 0; n < m.nodeCount; n++) {
-			if (!t.selected[n]) continue;
+		try {
+			for (let n = 0; n < m.nodeCount; n++) {
+				if (!t.selected[n]) continue;
 
-			// A node whose patches are all drawn by their children has nothing to draw
-			let skip = true;
-			for (let p = m.firstPatch[n]; p < m.firstPatch[n + 1]; p++) {
-				if (!t.selected[m.patches[p * 3]]) {
-					skip = false;
-					break;
+				// The patches of node n are drawn at the pixels from the value of the child (0 when the child is not
+				// selected) to its own value. Without a fade a patch is drawn when its child is not selected.
+				const own = values ? values[n] : 1;
+				const below = (child) => (t.selected[child] ? (values ? values[child] : 1) : 0);
+
+				// A node whose patches are all drawn by their children has nothing to draw
+				let skip = true;
+				for (let p = m.firstPatch[n]; p < m.firstPatch[n + 1]; p++) {
+					if (below(m.patches[p * 3]) < own) {
+						skip = false;
+						break;
+					}
 				}
-			}
-			if (skip) continue;
+				if (skip) continue;
 
-			const sp = m.spheres;
-			const off = n * 5;
-			if (!t.isVisible(sp[off], sp[off + 1], sp[off + 2], sp[off + 4])) continue; // the tight radius
+				const sp = m.spheres;
+				const off = n * 5;
+				if (!t.isVisible(sp[off], sp[off + 1], sp[off + 2], sp[off + 4])) continue; // the tight radius
 
-			t.realError = Math.max(t.nodeError(n, true), t.realError);
+				t.realError = Math.max(t.nodeError(n, true), t.realError);
 
-			gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo[n]);
-			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo[n]);
+				gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo[n]);
+				gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo[n]);
 
-			gl.vertexAttribPointer(attr.position, 3, gl.FLOAT, false, 12, 0);
-			gl.enableVertexAttribArray(attr.position);
+				gl.vertexAttribPointer(attr.position, 3, gl.FLOAT, false, 12, 0);
+				gl.enableVertexAttribArray(attr.position);
 
-			// The vertex buffer holds the arrays one after the other (uploadNode)
-			const nv = m.vertexCounts[n];
-			let offset = nv * 12;
-			if (m.hasUvs) {
-				if (attr.uv >= 0) {
-					gl.vertexAttribPointer(attr.uv, 2, gl.FLOAT, false, 8, offset);
-					gl.enableVertexAttribArray(attr.uv);
+				// The vertex buffer holds the arrays one after the other (uploadNode)
+				const nv = m.vertexCounts[n];
+				let offset = nv * 12;
+				if (m.hasUvs) {
+					if (attr.uv >= 0) {
+						gl.vertexAttribPointer(attr.uv, 2, gl.FLOAT, false, 8, offset);
+						gl.enableVertexAttribArray(attr.uv);
+					}
+					offset += nv * 8;
 				}
-				offset += nv * 8;
-			}
-			if (m.hasColors) {
-				if (attr.color >= 0) {
-					gl.vertexAttribPointer(attr.color, 4, gl.UNSIGNED_BYTE, true, 4, offset);
-					gl.enableVertexAttribArray(attr.color);
+				if (m.hasColors) {
+					if (attr.color >= 0) {
+						gl.vertexAttribPointer(attr.color, 4, gl.UNSIGNED_BYTE, true, 4, offset);
+						gl.enableVertexAttribArray(attr.color);
+					}
+					offset += nv * 4;
 				}
-				offset += nv * 4;
-			}
-			if (m.hasNormals && attr.normal >= 0) {
-				gl.vertexAttribPointer(attr.normal, 3, gl.SHORT, true, 6, offset);
-				gl.enableVertexAttribArray(attr.normal);
-			}
-
-			// Draw the triangle ranges of the patches whose child is not drawn, joining neighbouring ranges
-			let start = 0;
-			let end = 0;
-			const last = m.firstPatch[n + 1] - 1;
-			for (let p = m.firstPatch[n]; p < m.firstPatch[n + 1]; ++p) {
-				const child = m.patches[p * 3];
-
-				if (!t.selected[child]) {
-					end = m.patches[p * 3 + 1];
-					if (p < last) continue;
+				if (m.hasNormals && attr.normal >= 0) {
+					gl.vertexAttribPointer(attr.normal, 3, gl.SHORT, true, 6, offset);
+					gl.enableVertexAttribArray(attr.normal);
 				}
-				if (end > start) {
+
+				// Draw the triangle ranges of the patches that are drawn (some pixels of them, with a fade), joining
+				// neighbouring ranges that are drawn alike
+				const draw = (start, end, from) => {
+					if (end <= start) return;
 					if (m.hasUvs) {
-						const texid = m.patches[p * 3 + 2];
+						const texid = m.textureOf(n);
 						if (texid !== lastTexture) {
 							gl.activeTexture(gl.TEXTURE0 + attr.map);
 							gl.bindTexture(gl.TEXTURE_2D, m.texids[texid]);
 							lastTexture = texid;
 						}
 					}
+					if (values && (own !== fadeSet || from !== childSet)) {
+						gl.uniform1f(uniforms.fade, own);
+						gl.uniform1f(uniforms.child, from);
+						fadeSet = own;
+						childSet = from;
+					}
 					gl.drawElements(gl.TRIANGLES, (end - start) * 3, gl.UNSIGNED_SHORT, start * 6);
 					rendered += end - start;
+				};
+				let start = 0; // where the patch being looked at starts in the triangle list
+				let runStart = 0;
+				let runEnd = 0;
+				let runFrom = 0;
+				let running = false;
+				for (let p = m.firstPatch[n]; p < m.firstPatch[n + 1]; ++p) {
+					const from = below(m.patches[p * 3]);
+					const end = m.patches[p * 3 + 1];
+					if (from >= own) {
+						// drawn by the child (or by a parent, for a node that is not drawn at this pixel yet)
+						if (running) draw(runStart, runEnd, runFrom);
+						running = false;
+					} else if (running && from === runFrom) {
+						runEnd = end;
+					} else {
+						if (running) draw(runStart, runEnd, runFrom);
+						runStart = start;
+						runEnd = end;
+						runFrom = from;
+						running = true;
+					}
+					start = end;
 				}
-				start = m.patches[p * 3 + 1];
+				if (running) draw(runStart, runEnd, runFrom);
+			}
+		} finally {
+			// The program of the host is used by other objects, and three.js believes it holds the values it sent
+			if (fadeSet !== 1 || childSet !== 0) {
+				gl.uniform1f(uniforms.fade, 1);
+				gl.uniform1f(uniforms.child, 0);
 			}
 		}
 
@@ -370,6 +466,8 @@ export class Instance {
 	render() {
 		if (!this.isReady) return;
 		this.traversal();
+		this.updateFade();
 		this.renderNodes();
+		this.scheduleUpdate();
 	}
 }

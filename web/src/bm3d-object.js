@@ -11,6 +11,7 @@
 
 import { Box3, BufferAttribute, BufferGeometry, DataTexture, DoubleSide, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Ray, RGBAFormat, Sphere, Vector2, Vector3 } from 'three';
 
+import { fadeUniformLocations, hookMaterial } from './fade-material.js';
 import { Instance } from './instance.js';
 import { principalAxes } from './shape.js';
 
@@ -39,7 +40,7 @@ function placeholderTexture() {
  * winding), and an open surface is seen from behind as soon as the camera passes under it. Culling
  * the back faces would leave holes there; three.js turns the normal of a back face to the camera, so
  * it is lit as the front. The alpha test that draws the cutouts is set when the first texture that has
- * one arrives (see syncCutout).
+ * one arrives (see beforeRender).
  */
 function createMaterial(mesh) {
 	const Material = mesh.hasNormals ? MeshLambertMaterial : MeshBasicMaterial;
@@ -65,13 +66,16 @@ function addAttributes(geometry, mesh, colorAlpha) {
 /**
  * Draw hook of three, before it chooses the shader program of the frame: the material the object
  * made gets the alpha test once a texture with a cutout has arrived, so the nodes that bring it are
- * drawn with it from their first frame.
+ * drawn with it from their first frame; and, for a model that fades, the material that is on the object
+ * now (the application may change it at any time) gets the code of the fade. Three.js compiles the
+ * program after this hook, so the code is there for the frame.
  */
-function syncCutout() {
+function beforeRender() {
 	const { instance } = this.geometry;
 	if (this.autoMaterial && instance && instance.isReady && instance.mesh.hasCutout && this.material.alphaTest !== CUTOUT_ALPHA_TEST) {
 		this.material.alphaTest = CUTOUT_ALPHA_TEST;
 	}
+	if (instance && instance.fade > 0) [].concat(this.material).forEach(hookMaterial);
 }
 
 /** Draw hook of three: runs after three drew the placeholder, with its shader program still in use. */
@@ -92,10 +96,17 @@ function afterRender(renderer, scene, camera, geometry) {
 	attr.uv = gl.getAttribLocation(program, 'uv');
 	const mapLocation = gl.getUniformLocation(program, 'map');
 	attr.map = mapLocation ? gl.getUniform(program, mapLocation) : 0;
+	// The program draws with a fade only if it has the code of the fade (a ShaderMaterial of the caller has not)
+	instance.fadeUniforms = instance.fade > 0 ? fadeUniformLocations(gl, program) : null;
 
 	instance.context.frame = renderer.info.render.frame;
 	instance.render();
 	instance.context.updateCache();
+}
+
+/** The `fade` option as a duration in ms: a number of at least 0, and 0 (no fade) for anything else. */
+function fadeOption(value) {
+	return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /**
@@ -107,7 +118,7 @@ function afterRender(renderer, scene, camera, geometry) {
  * node has arrived (render again). `material` is optional: without one, a white Lambert (or basic,
  * for a model without normals) material is made that shows the vertex colours and the textures, on
  * both sides of the triangles, and cuts out the texels the textures cut out (see `hasCutout`).
- * `options`: decoderPath, cache, fetch, requestInit, onError (see the README).
+ * `options`: decoderPath, cache, fetch, requestInit, onError, fade (see the README).
  */
 export class Bm3dObject extends Mesh {
 	constructor(url, onLoad, onUpdate, renderer, material, options = {}) {
@@ -133,9 +144,10 @@ export class Bm3dObject extends Mesh {
 			if (onUpdate) onUpdate(this);
 		};
 		instance.onError = options.onError || null;
+		instance.fade = fadeOption(options.fade);
 		instance.open(url, options);
 
-		this.onBeforeRender = syncCutout;
+		this.onBeforeRender = beforeRender;
 		this.onAfterRender = afterRender;
 	}
 
@@ -147,6 +159,23 @@ export class Bm3dObject extends Mesh {
 	get hasCutout() {
 		const { instance } = this.geometry;
 		return Boolean(instance && instance.isReady && instance.mesh.hasCutout);
+	}
+
+	/** How long a node takes to appear, in ms (the `fade` option); 0 for no fade. It can be changed at any time. */
+	get fade() {
+		const { instance } = this.geometry;
+		return instance ? instance.fade : 0;
+	}
+
+	set fade(value) {
+		const { instance } = this.geometry;
+		if (instance) instance.fade = fadeOption(value);
+	}
+
+	/** Whether the last frame was drawn with a fade that is not over: `onUpdate` is called for each frame meanwhile. */
+	get fading() {
+		const { instance } = this.geometry;
+		return Boolean(instance && instance.fading);
 	}
 
 	/** Frees what the model holds on the GPU and forgets it. */
