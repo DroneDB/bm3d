@@ -42,6 +42,8 @@ beforeAll(async () => {
 	const files = {
 		'/terrain.bm3d': { data: terrain },
 		'/terrain-interleaved.bm3d': { data: await relayout(terrain, LAYOUT.INTERLEAVED) },
+		'/old/terrain-1.0.0.bm3d': { data: read('./fixtures/old/terrain-1.0.0.bm3d') },
+		'/sphere.bm3d': { data: read('./fixtures/sphere.bm3d') },
 		'/cutout.bm3d': { data: read('./fixtures/cutout.bm3d') },
 		'/decoder/corto-worker.js': { data: read('../dist/corto-worker.js'), type: 'text/javascript' },
 		'/decoder/corto.wasm': { data: read('../dist/corto.wasm'), type: 'application/wasm' },
@@ -265,6 +267,30 @@ describe('a file with each texture after its node, decoded by the real decoder',
 			expect(b).toEqual(a);
 		}
 	});
+});
+
+describe('files written by bm3d 1.0.0 to 1.1.3 (the fixtures of those versions)', () => {
+	// terrain: tests/fixtures/old holds the one of 1.0.0 to 1.1.2, tests/fixtures/terrain.bm3d the one of 1.1.3; the sphere is the same file in all
+	for (const [fixture, textured] of [['old/terrain-1.0.0', true], ['terrain', true], ['sphere', false]]) {
+		it(`loads every node of ${fixture} as an old viewer did: one request for its geometry, one more for its texture`, async () => {
+			const { context, mesh, instance, next, errors } = await setup({ fixture });
+			expect(mesh.hasUvs).toBe(textured);
+			// Only the last payload can be followed by a texture, by chance: the first texture comes after it
+			const together = textured ? Array.from({ length: mesh.sink }, (_, id) => id).filter((id) => mesh.followsPayload(id)) : [];
+			expect(together.length).toBeLessThanOrEqual(1);
+			if (together.length) expect(together[0]).toBe(mesh.index.nodes.payloadOffset.indexOf(Math.max(...mesh.index.nodes.payloadOffset.subarray(0, mesh.sink))));
+			server.requests.length = 0;
+			for (let id = 0; id < mesh.sink; id++) {
+				const arrival = next();
+				mesh.request(context, id, instance);
+				await arrival;
+				expect(mesh.status[id]).toBe(READY);
+			}
+			expect(errors).toEqual([]);
+			expect(server.requests.filter((r) => r.range).length).toBe(mesh.sink * (textured ? 2 : 1) - together.length);
+			expect(context.slots.used).toBe(0);
+		});
+	}
 });
 
 describe('the cache rule', () => {

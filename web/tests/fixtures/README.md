@@ -32,3 +32,18 @@ program that wrote them.
 
 The tests also read the golden files in `BM3D_GOLDEN_DIR` (the CI builds the command line and
 writes them there; by default `tests/golden/` of the repository, which holds none).
+
+## Files of older versions
+
+`old/` holds the files that bm3d 1.0.0 to 1.1.2 wrote, for the tests that the viewer opens what the
+versions it has to read wrote (the viewer reads the files of bm3d 1.0.0 and all later ones):
+
+* `old/terrain-1.0.0.bm3d`: the `terrain.bm3d` of the tags v1.0.0, v1.1.0, v1.1.1 and v1.1.2, which are the
+  same bytes (SHA-256 `fbc447ead33f58f34499477ee9d5b6dd399adbd75b7d89b4dccbcf9f4812b030`). The terrain of
+  v1.1.3 is `terrain.bm3d` here (`08b17adc98b21b97384045def03d464df66c56bdd1c143da7f2a64c8a5a34db9`).
+* `sphere.bm3d` is the same file in all the tags from v1.0.0 to v1.1.3 (SHA-256
+  `85d0d0d53e0e41b6279456d058109554fa7cc7bf6b214368b8bfe59710f63bb0`), so no older copy is kept.
+
+In all of them every texture comes after all the payloads, so each node is read with two requests. The files
+of `old/` are not golden files of the command line today (their lines of `tests/golden/hashes.txt` have
+changed), so no `.sha256` is kept beside them.
