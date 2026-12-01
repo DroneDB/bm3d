@@ -61,6 +61,7 @@ private:
 	std::string filename;
 
 	bool ascii = false;
+	uint64_t file_size = 0;
 	uint64_t n_triangles = 0;      //binary: the count of the header
 	uint64_t current_triangle = 0; //the triangles read so far
 	bool materialise = false;                        //the header holds "COLOR="

@@ -20,6 +20,7 @@ for more details.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 #include "../../common/error.h"
 #include "../../common/pathutil.h"
@@ -92,6 +93,10 @@ ObjLoader::ObjLoader(const std::string &filename, const std::string &_mtl):
 
 	if(!file.open(filename))
 		throw Error("could not open file " + filename);
+	std::error_code sizeError;
+	file_size = std::filesystem::file_size(nativePath(filename), sizeError);
+	if(sizeError)
+		file_size = 0; //the reading goes on and tells the size when it is read
 
 	readMTL();
 }
@@ -111,6 +116,7 @@ void ObjLoader::cacheTextureUV() {
 	const char *line;
 	size_t length;
 	while (file.readLine(line, length)) {
+		meter.at(file_size + file.pos());
 		if (line[0] != 'v')            //skip all irrelevant staff
 			continue;
 
@@ -262,6 +268,7 @@ void ObjLoader::cacheVertices() {
 	size_t length;
 
 	while(file.readLine(line, length)) {
+		meter.at(file.pos());
 		if(line[0] != 'v')
 			continue;
 
@@ -363,6 +370,8 @@ void ObjLoader::parseFace(const char *line) {
 uint32_t ObjLoader::getTriangles(uint32_t size, Triangle *faces) {
 
 	if (!cached) {
+		//the file is read three times: for its vertices, for its texture coordinates and for its faces
+		meter.begin(3 * file_size);
 		cacheVertices();
 		cacheTextureUV();
 		cached = true;
@@ -384,8 +393,10 @@ uint32_t ObjLoader::getTriangles(uint32_t size, Triangle *faces) {
 
 	while (count < size) {
 		cpos = file.pos();
+		meter.at(2 * file_size + cpos);
 		if (!file.readLine(line, length)) {                     //end of file
 			cpos = file.pos();
+			meter.end(3 * file_size);
 			break;
 		}
 

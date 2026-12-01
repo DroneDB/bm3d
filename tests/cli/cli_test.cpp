@@ -6,6 +6,7 @@
 // 1 the build failed, after the input was read or for want of memory or scratch space while it
 // was read, 2 the input is invalid, 64 wrong command line).
 
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <regex>
@@ -19,6 +20,7 @@
 #include "cli_support.h"
 #include "env_var_guard.h"
 #include "model_files.h"
+#include "pictures.h"
 #include "bm3d_file.h"
 #include "temp_dir.h"
 #include "version_file.h"
@@ -116,6 +118,8 @@ TEST(CliArguments, wrongArgumentsAreAUsageErrorAndBuildNothing) {
         {"--metadata"},
         {"--metadata", json},
         {"--metadata", json, "--metadata", json, in, out},
+        {"--progress", "--progress", in, out},
+        {"--progress"},
         {"--version", "extra"},
         {"--version", in, out},
         {"--help", "extra"},
@@ -610,6 +614,152 @@ TEST_F(CliHeartbeat, aBuildThatFailsStopsTheHeartbeatAndReportsOnStderr) {
     EXPECT_EQ(r.exitCode, 2);
     EXPECT_FALSE(r.timedOut);
     EXPECT_NE(r.err.find("invalid input"), std::string::npos) << r.err;
+}
+
+// With --progress each whole percent of the build is a line of its own, beside the heartbeat
+class CliProgress : public ::testing::Test {
+protected:
+    struct Line {
+        double fraction;
+        int percent;
+        std::string phase;
+    };
+
+    // The lines of stdout that are not the heartbeat; every line is one or the other, whole
+    static std::vector<Line> progressOf(const std::string& out, const std::string& input) {
+        static const std::regex progress(R"(bm3d: progress (\d\.\d{4}) (reading-mesh|reading-textures|building-levels|saving))");
+        std::vector<Line> result;
+        for (const std::string& line : lines(out)) {
+            std::smatch m;
+            if (std::regex_match(line, m, progress)) {
+                const double fraction = std::atof(m[1].str().c_str());
+                result.push_back({fraction, int(std::lround(fraction * 10000)) / 100, m[2]});
+            } else {
+                EXPECT_EQ(line.rfind("bm3d: building " + input + " (", 0), 0u) << "a line that mixes or is neither: " << line;
+                EXPECT_EQ(line.back(), ')') << line;
+            }
+        }
+        return result;
+    }
+};
+
+TEST_F(CliProgress, eachWholePercentIsALineThatStartsAtZeroAndEndsAtOne) {
+    Folders f;
+    writeBinaryFile(f.in / "large.stl", binaryStl(waveTriangles(150)));
+    const ProcessResult r = runBm3d({"--threads", "2", "--progress", f.input("large.stl"), f.output()});
+    ASSERT_EQ(r.exitCode, 0) << r.output();
+    const auto progress = progressOf(r.out, f.input("large.stl"));
+    ASSERT_GE(progress.size(), 3u) << r.out;
+    EXPECT_LE(progress.size(), 101u);
+    EXPECT_EQ(lines(r.out)[0], "bm3d: building " + f.input("large.stl") + " (0 s)");
+    EXPECT_NE(r.out.find("bm3d: progress 0.0000 reading-mesh\n"), std::string::npos) << r.out;
+    EXPECT_EQ(progress.back().fraction, 1.0);
+    EXPECT_EQ(progress.back().phase, "saving");
+    EXPECT_NE(r.out.find("bm3d: progress 1.0000 saving\n"), std::string::npos) << r.out;
+    for (size_t i = 1; i < progress.size(); i++) {
+        EXPECT_GT(progress[i].percent, progress[i - 1].percent) << "a line is printed when the whole percent changes";
+        EXPECT_GE(progress[i].fraction, progress[i - 1].fraction);
+    }
+    // only a build that is done is 1.0000
+    for (size_t i = 0; i + 1 < progress.size(); i++)
+        EXPECT_LT(progress[i].fraction, 1.0);
+    // the phases come in order, and a model without textures has no reading of textures
+    const std::vector<std::string> order = {"reading-mesh", "building-levels", "saving"};
+    size_t at = 0;
+    for (const Line& line : progress) {
+        while (at < order.size() && order[at] != line.phase)
+            at++;
+        EXPECT_LT(at, order.size()) << line.phase << " is not in the order of the phases";
+    }
+    EXPECT_EQ(r.out.find("reading-textures"), std::string::npos);
+    EXPECT_TRUE(r.err.empty()) << r.err;
+}
+
+TEST_F(CliProgress, aTexturedModelReportsTheReadingOfItsTextures) {
+    Folders f;
+    writeTexturedModel(f.in, "t.png");
+    writePng(f.in / "t.png", gradientRaster(3));
+    const ProcessResult r = runBm3d({"--progress", pathToUtf8(f.in / "model.obj"), f.output()});
+    ASSERT_EQ(r.exitCode, 0) << r.output();
+    EXPECT_NE(r.out.find("reading-textures\n"), std::string::npos) << r.out;
+    const auto progress = progressOf(r.out, pathToUtf8(f.in / "model.obj"));
+    ASSERT_FALSE(progress.empty());
+    EXPECT_EQ(progress.back().fraction, 1.0);
+}
+
+TEST_F(CliProgress, withoutTheOptionTheOutputIsTheHeartbeatAlone) {
+    Folders f;
+    f.writeTriangle();
+    const ProcessResult r = runBm3d({f.input(), f.output()});
+    ASSERT_EQ(r.exitCode, 0) << r.output();
+    EXPECT_EQ(r.out, "bm3d: building " + f.input() + " (0 s)\n");
+}
+
+// The heartbeat and the progress come from two threads: a line is never made of both
+TEST_F(CliProgress, theHeartbeatAndTheProgressNeverMixInALine) {
+    Folders f;
+    writeBinaryFile(f.in / "large.stl", binaryStl(waveTriangles(250)));
+    EnvVarGuard interval("BM3D_TEST_HEARTBEAT_MS", "1");
+    const ProcessResult r = runBm3d({"--threads", "1", "--progress", f.input("large.stl"), f.output()});
+    ASSERT_EQ(r.exitCode, 0) << r.output();
+    const auto progress = progressOf(r.out, f.input("large.stl"));
+    EXPECT_GE(progress.size(), 3u);
+    EXPECT_GE(lines(r.out).size(), progress.size() + 5) << "the heartbeat was not printed often: the test tests nothing";
+}
+
+TEST_F(CliProgress, theNumbersDoNotDependOnTheLocale) {
+    Folders f;
+    f.writeTriangle();
+    EnvVarGuard locale("LC_ALL", "de_DE.UTF-8");
+    const ProcessResult r = runBm3d({"--progress", f.input(), f.output()});
+    ASSERT_EQ(r.exitCode, 0) << r.output();
+    EXPECT_NE(r.out.find("bm3d: progress 1.0000 saving\n"), std::string::npos) << r.out;
+    EXPECT_EQ(r.out.find(','), std::string::npos) << r.out;
+}
+
+TEST_F(CliProgress, theOptionMayComeAnywhereAndTheHelpNamesIt) {
+    Folders f;
+    f.writeTriangle();
+    for (const auto& arguments : std::vector<std::vector<std::string>>{
+             {f.input(), f.output(), "--progress"}, {"--progress", "--threads", "1", f.input(), f.output()},
+             {"--threads", "1", f.input(), "--progress", f.output()}}) {
+        const ProcessResult r = runBm3d(arguments);
+        EXPECT_EQ(r.exitCode, 0) << r.output();
+        EXPECT_NE(r.out.find("bm3d: progress 1.0000 saving\n"), std::string::npos) << r.out;
+    }
+    EXPECT_NE(runBm3d({"--help"}).out.find("--progress"), std::string::npos);
+}
+
+TEST_F(CliProgress, aSecondOptionIsAUsageErrorLikeASecondThreadCount) {
+    Folders f;
+    f.writeTriangle();
+    const ProcessResult twice = runBm3d({"--progress", "--progress", f.input(), f.output()});
+    expectUsageError(twice, "--progress twice");
+    EXPECT_NE(twice.err.find("--progress is given twice"), std::string::npos) << twice.err;
+    const ProcessResult threads = runBm3d({"--threads", "1", "--threads", "2", f.input(), f.output()});
+    EXPECT_NE(threads.err.find("--threads is given twice"), std::string::npos) << threads.err;
+    EXPECT_EQ(twice.exitCode, threads.exitCode);
+}
+
+// The option changes no exit code, and a build that fails never says 1.0000
+TEST_F(CliProgress, aBuildThatFailsHasTheSameExitCodeAndNoLineOfOne) {
+    Folders f;
+    writeTextFile(f.in / "text.obj", "not a model\n");
+    // a binary STL cut inside its triangles: the input is read for a while and then refused
+    std::string stl = binaryStl(waveTriangles(100));
+    stl.resize(stl.size() - 25);
+    writeBinaryFile(f.in / "cut.stl", stl);
+    writeTextFile(f.in / "missing_texture.obj", "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl m\nf 1/1 2/2 3/3\n");
+    writeTextFile(f.in / "m.mtl", "newmtl m\nmap_Kd absent.png\n");
+    for (const char* name : {"absent.obj", "text.obj", "cut.stl", "missing_texture.obj"}) {
+        const ProcessResult plain = runBm3d({f.input(name), f.output()});
+        const ProcessResult withProgress = runBm3d({"--progress", f.input(name), f.output()});
+        EXPECT_NE(plain.exitCode, 0) << name;
+        EXPECT_EQ(withProgress.exitCode, plain.exitCode) << name << "\n" << withProgress.output();
+        EXPECT_EQ(withProgress.out.find("1.0000"), std::string::npos) << name << "\n" << withProgress.out;
+        EXPECT_EQ(withProgress.err, plain.err) << name;
+    }
+    EXPECT_TRUE(f.dir.list("out").empty());
 }
 
 }  // namespace

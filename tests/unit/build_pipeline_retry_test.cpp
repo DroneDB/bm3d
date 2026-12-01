@@ -192,6 +192,182 @@ TEST(BuildPipelineRetries, aNodeOfFacesOfManyColoursIsBuiltAgainWithSmallerNodes
         EXPECT_LE(readNode(dir.file("many.bm3d"), node).positions.size(), 60000u) << "node " << node;
 }
 
+// What a build tells, in the order it tells it: the warnings and the reports of progress in one list
+struct Told {
+    std::vector<std::string> events;  // "warning: ..." or "<phase> <fraction>"
+    std::vector<bm3d::BuildProgress> reports;
+};
+
+// Runs the pipeline with the tries `tryOf` (which may drive the progress of the run) and the output
+// file `output`; `onWarning` may throw
+Told told(const std::function<void(size_t, const Attempt&, BuildPipeline::Run&)>& tryOf, const std::string& output,
+          const std::function<void(const std::string&)>& onWarning = nullptr, bool* succeeded = nullptr) {
+    Told result;
+    size_t attempts = 0;
+    BuildSettings settings;
+    const BuildPipeline pipeline(
+        settings,
+        [&](const std::string& message) {
+            result.events.push_back("warning: " + message);
+            if (onWarning)
+                onWarning(message);
+        },
+        MeshLoaderRegistry::standard(),
+        [&](const Attempt& attempt, BuildPipeline::Run& run) { tryOf(attempts++, attempt, run); });
+    const auto progress = [&](const bm3d::BuildProgress& report) {
+        result.reports.push_back(report);
+        result.events.push_back(std::string(report.phase) + " " + std::to_string(report.fraction));
+    };
+    try {
+        pipeline.build("in.obj", output, 2, {}, progress);
+        if (succeeded)
+            *succeeded = true;
+    } catch (const std::exception&) {
+        if (succeeded)
+            *succeeded = false;
+    }
+    return result;
+}
+
+// One phase of work done: told as the stages tell it
+void work(BuildPipeline::Run& run, BuildPhase phase, int steps) {
+    run.progress.begin(phase);
+    run.progress.work()->expect(uint64_t(steps));
+    for (int i = 0; i < steps; i++)
+        run.progress.work()->advance(1);
+}
+
+TEST(BuildPipelineProgress, aBuildThatIsTriedAgainStartsFromTheFirstPhaseAndTheFractionDoesNotGoBack) {
+    bool succeeded = false;
+    const Told r = told(
+        [](size_t n, const Attempt& attempt, BuildPipeline::Run& run) {
+            run.progress.meshRead(attempt.withTextures);
+            if (attempt.withTextures)
+                work(run, BuildPhase::ReadingTextures, 4);
+            work(run, BuildPhase::BuildingLevels, 10);
+            if (n == 0)
+                throw TexturePackingError("Failed packing");
+            work(run, BuildPhase::Saving, 3);
+        },
+        "out.bm3d", nullptr, &succeeded);
+    ASSERT_TRUE(succeeded);
+    ASSERT_FALSE(r.reports.empty());
+    // two tries: the first goes as far as the levels, the second has no textures
+    std::vector<std::string> phases;
+    for (const auto& report : r.reports)
+        if (phases.empty() || phases.back() != report.phase)
+            phases.push_back(report.phase);
+    EXPECT_EQ(phases, (std::vector<std::string>{"reading-mesh", "reading-textures", "building-levels", "reading-mesh",
+                                                "building-levels", "saving"}));
+    for (size_t i = 1; i < r.reports.size(); i++)
+        EXPECT_GE(r.reports[i].fraction, r.reports[i - 1].fraction) << i;
+    EXPECT_EQ(r.reports.back().fraction, 1.0);
+    for (size_t i = 0; i + 1 < r.reports.size(); i++)
+        EXPECT_LT(r.reports[i].fraction, 1.0) << i;
+}
+
+// The report that the build is done is the last thing the build does: after the warnings of the end
+TEST(BuildPipelineProgress, theReportOfOneIsAfterTheSummaryWarningsOfARetry) {
+    const Told r = told(
+        [](size_t n, const Attempt&, BuildPipeline::Run& run) {
+            work(run, BuildPhase::Saving, 2);
+            if (n == 0)
+                throw NodeTooLargeError("a node has too many vertices");
+        },
+        "out.bm3d");
+    ASSERT_GE(r.events.size(), 3u);
+    EXPECT_EQ(r.events.back(), "saving 1.000000");
+    EXPECT_EQ(r.events[r.events.size() - 2].rfind("warning: built with nodes of", 0), 0u) << r.events[r.events.size() - 2];
+}
+
+// A warning at the end that throws, with the build done: no report of one, and no file
+TEST(BuildPipelineProgress, aWarningThatThrowsAfterTheFileIsMadeLeavesNoReportOfOneAndNoFile) {
+    TempDir dir;
+    const std::string output = pathToUtf8(dir.file("out.bm3d"));
+    bool succeeded = true;
+    const Told r = told(
+        [&](size_t n, const Attempt&, BuildPipeline::Run& run) {
+            work(run, BuildPhase::Saving, 2);
+            writeTextFile(output, "the file the build made");
+            if (n == 0)
+                throw NodeTooLargeError("a node has too many vertices");
+        },
+        output,
+        [](const std::string& message) {
+            if (message.rfind("built with nodes of", 0) == 0)
+                throw std::runtime_error("the logger refuses");
+        },
+        &succeeded);
+    EXPECT_FALSE(succeeded);
+    for (const auto& report : r.reports)
+        EXPECT_LT(report.fraction, 1.0);
+    EXPECT_TRUE(dir.list().empty());
+}
+
+// The function of the caller that throws stops the build, and no file is left
+TEST(BuildPipelineProgress, aReportThatThrowsStopsTheBuild) {
+    TempDir dir;
+    const std::string output = pathToUtf8(dir.file("out.bm3d"));
+    size_t tries = 0;
+    BuildSettings settings;
+    const BuildPipeline pipeline(settings, nullptr, MeshLoaderRegistry::standard(),
+                                 [&](const Attempt&, BuildPipeline::Run& run) {
+                                     tries++;
+                                     work(run, BuildPhase::BuildingLevels, 10);
+                                 });
+    int calls = 0;
+    EXPECT_THROW(pipeline.build("in.obj", output, 1, {}, [&](const bm3d::BuildProgress&) {
+        if (++calls == 3)
+            throw std::runtime_error("enough");
+    }),
+                 std::runtime_error);
+    EXPECT_EQ(tries, 1u);
+    EXPECT_TRUE(dir.list().empty());
+}
+
+// A build that is told nothing of its progress counts nothing
+TEST(BuildPipelineProgress, withoutAFunctionTheStagesGetNoSinkToTell) {
+    BuildSettings settings;
+    bool asked = false;
+    const BuildPipeline pipeline(settings, nullptr, MeshLoaderRegistry::standard(),
+                                 [&](const Attempt&, BuildPipeline::Run& run) { asked = run.progress.work() != nullptr; });
+    pipeline.build("in.obj", "out.bm3d", 1, {});
+    EXPECT_FALSE(asked);
+}
+
+// A real retry: the phases of the first try end where the nodes are found too large, and the second
+// starts again from the first phase; the fraction goes on from where it was
+TEST(BuildPipelineProgress, aRealBuildThatIsTriedAgainReportsTheFirstPhaseAgainAndEndsAtOne) {
+    TempDir dir;
+    const auto triangles = waveTriangles(128);
+    std::vector<uint16_t> attributes;
+    for (size_t i = 0; i < triangles.size(); i++)
+        attributes.push_back(uint16_t(0x8000 | (i * 7919 % 0x8000)));
+    writeBinaryFile(dir.file("many.stl"), binaryStl(triangles, std::string("Materialise COLOR=") + char(200) +
+                                                                   char(100) + char(50) + char(32),
+                                                    attributes));
+    BuildSettings settings;
+    settings.nodeFaces = 32768;
+    std::vector<bm3d::BuildProgress> reports;
+    const BuildPipeline pipeline(settings, nullptr);
+    ASSERT_NO_THROW(pipeline.build(pathToUtf8(dir.file("many.stl")), pathToUtf8(dir.file("many.bm3d")), 2, {},
+                                   [&](const bm3d::BuildProgress& report) { reports.push_back(report); }));
+    int starts = 0;
+    for (size_t i = 0; i < reports.size(); i++) {
+        if (std::string(reports[i].phase) == "reading-mesh" && (i == 0 || std::string(reports[i - 1].phase) != "reading-mesh"))
+            starts++;
+        if (i > 0) {
+            EXPECT_GE(reports[i].fraction, reports[i - 1].fraction) << i;
+        }
+        if (i + 1 < reports.size()) {
+            EXPECT_LT(reports[i].fraction, 1.0) << i;
+        }
+    }
+    EXPECT_EQ(starts, 2) << "the first try and the one with smaller nodes";
+    EXPECT_EQ(reports.back().fraction, 1.0);
+    EXPECT_STREQ(reports.back().phase, "saving");
+}
+
 // The mesh is read again for each try, and a file of single precision positions far from 0 is the
 // same file in each: the warning that says so is one for the build
 TEST(BuildPipelineRetries, theWarningOfSinglePrecisionPositionsIsGivenOnceWhateverTheNumberOfTries) {

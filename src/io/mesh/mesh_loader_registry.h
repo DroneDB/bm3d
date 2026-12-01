@@ -15,6 +15,7 @@
 #include "input_origin.h"
 #include "meshloader.h"
 #include "../../common/logger.h"
+#include "../../common/work_progress.h"
 
 namespace bm3d::detail {
 
@@ -27,8 +28,9 @@ struct MeshLoaderContext {
 	//where the warnings of a loader go
 	Logger logger;
 	//what the loaders of one build share (see MeshLoader::attach): the origin their positions are
-	//placed relative to. Null: none.
+	//placed relative to, and who is told how far the reading has got. Null: none.
 	InputOrigin *origin = nullptr;
+	WorkProgress *progress = nullptr;
 };
 
 class MeshLoaderRegistry {

@@ -47,6 +47,7 @@ std::unique_ptr<MeshLoader> Stream::getLoader(const std::string &file, const std
 	context.scratchPrefix = cache_prefix + "_plyvertex";
 	context.logger = logger;
 	context.origin = &input_origin;
+	context.progress = read_progress;
 	return registry.create(file, context);
 }
 

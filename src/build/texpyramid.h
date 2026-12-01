@@ -98,7 +98,9 @@ public:
 	//float TIFFs of multispectral and thermal models) of every texture are mapped to 8 bits by one
 	//stretch of them all, so that the pieces of the model in different textures get the same
 	//brightness for the same value.
-	bool addTextures(std::vector<LoadTexture> &filenames);
+	//progress, when not null, is told the bytes of the texture files, which each one is read twice
+	//for: once for the stretch and once for the pyramid
+	bool addTextures(std::vector<LoadTexture> &filenames, bm3d::detail::WorkProgress *progress = nullptr);
 	Image read(int tex, int level, int x, int y, int w, int h);
 	//every texture at this level, scale times the size of the level below
 	void buildLevel(int level, float scale);

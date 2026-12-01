@@ -11,8 +11,25 @@
 
 namespace bm3d::detail {
 
-HierarchyBuilder::HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels):
-	settings_(settings), dag_(dag), levels_(levels) {
+HierarchyBuilder::HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels, WorkProgress *progress):
+	settings_(settings), dag_(dag), levels_(levels), progress_(progress) {
+}
+
+uint64_t HierarchyBuilder::plannedTriangles(uint64_t triangles, int keepLevels, float scaling, unsigned int topNodeFaces) {
+	//a scaling of 1 or more makes no level smaller, and would never end
+	const int kMaxLevels = 256;
+	double total = 0;
+	double level = double(triangles);
+	for(int i = 0; i < kMaxLevels; i++) {
+		total += level;
+		if(keepLevels > 0)
+			keepLevels--;
+		else
+			level *= scaling;
+		if(keepLevels <= 0 && level <= topNodeFaces)
+			break;
+	}
+	return uint64_t(total);
 }
 
 void HierarchyBuilder::build(KDTreeSoup &tree, StreamSoup &stream) {
@@ -27,6 +44,8 @@ void HierarchyBuilder::build(KDTreeSoup &tree, StreamSoup &stream) {
 	int level = 0;
 	int last_top_level_size = 0;
 	size_t levelNodes = 0; //the nodes of the level just made
+	uint64_t madeTriangles = 0;  //the triangles of the levels before this one
+	uint64_t expectedTotal = 0;  //what progress_ has been told to expect
 	float textureScale = 1.0f; //the side of this level's textures relative to the level below
 	do {
 		tree.clear();
@@ -38,6 +57,17 @@ void HierarchyBuilder::build(KDTreeSoup &tree, StreamSoup &stream) {
 		if(skipSimplifyLevels < 0)
 			skipSimplifyLevels = settings_.hasTextures
 				? NodeTextureBaker::textureOnlyLevels(tree.medianTexelsPerTriangle(), settings_.scaling) : 0;
+
+		//what the levels from this one will have, told as the work of the phase; the levels before it
+		//have been told their triangles already, and the estimate never takes work back
+		if(progress_) {
+			const uint64_t planned = madeTriangles + HierarchyBuilder::plannedTriangles(tree.size(), skipSimplifyLevels, settings_.scaling, settings_.topNodeFaces);
+			if(planned > expectedTotal) {
+				progress_->expect(planned - expectedTotal);
+				expectedTotal = planned;
+			}
+			madeTriangles += tree.size();
+		}
 
 		const size_t nodesBefore = dag_.nodeCount();
 		levels_.buildLevel(tree, stream, level, textureScale, skipSimplifyLevels > 0);

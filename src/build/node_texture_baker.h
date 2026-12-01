@@ -53,7 +53,8 @@ public:
 
 	//Reads the textures of the model into the pyramid. False when they cannot all be read (a texture
 	//that cannot be decoded throws Error). Fills in the size of each texture.
-	bool addTextures(std::vector<LoadTexture> &textures);
+	//progress, when not null, is told the bytes of the files read (see TexAtlas::addTextures).
+	bool addTextures(std::vector<LoadTexture> &textures, WorkProgress *progress = nullptr);
 
 	//The side of a level of simplified triangles relative to the one below, when the simplification
 	//keeps `scaling` of the triangles: each triangle keeps its texels

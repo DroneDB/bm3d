@@ -79,6 +79,7 @@ STLLoader::STLLoader(const std::string &filename, const bm3d::detail::Logger &lo
 	const uint64_t size = std::filesystem::file_size(bm3d::detail::nativePath(filename), error);
 	if(error)
 		throw bm3d::detail::Error("could not read file " + filename + ": " + error.message());
+	file_size = size;
 
 	unsigned char prefix[PrefixSize];
 	const bool hasCount = file.read(prefix, PrefixSize) == PrefixSize;
@@ -209,12 +210,16 @@ void STLLoader::readFacet(Triangle &triangle) {
 }
 
 uint32_t STLLoader::getTrianglesAscii(uint32_t size, Triangle *buffer) {
+	meter.begin(file_size);
 	uint32_t count = 0;
 	while(count < size) {
 		const char *word;
 		size_t length;
-		if(!nextWord(word, length))
+		meter.at(file.pos());
+		if(!nextWord(word, length)) {
+			meter.end(file_size);
 			break;
+		}
 		if(bm3d::detail::text::equalsNoCase(word, length, "solid") || bm3d::detail::text::equalsNoCase(word, length, "endsolid")) {
 			skipLine(); //the name
 			continue;
@@ -229,9 +234,12 @@ uint32_t STLLoader::getTrianglesAscii(uint32_t size, Triangle *buffer) {
 }
 
 uint32_t STLLoader::getTrianglesBinary(uint32_t size, Triangle *buffer) {
+	meter.begin(file_size);
 	const uint32_t count = (uint32_t)std::min<uint64_t>(size, n_triangles - current_triangle);
-	if(count == 0)
+	if(count == 0) {
+		meter.end(file_size);
 		return 0;
+	}
 
 	records.resize(RecordSize * count);
 	if(file.read(records.data(), records.size()) != records.size())
@@ -265,5 +273,6 @@ uint32_t STLLoader::getTrianglesBinary(uint32_t size, Triangle *buffer) {
 		}
 		current_triangle++;
 	}
+	meter.at(binarySize(current_triangle));
 	return count;
 }

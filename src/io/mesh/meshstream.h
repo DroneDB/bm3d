@@ -50,6 +50,8 @@ public:
 	const bm3d::detail::InputOrigin &origin() const { return input_origin; }
 	//whether a file loaded stores its coordinates as floats of 32 bits (see MeshLoader)
 	bool hasSinglePrecisionPositions() const { return single_precision_positions; }
+	//who is told how far the loading of the files has got, from now on; null: nobody
+	void setReadProgress(bm3d::detail::WorkProgress *progress) { read_progress = progress; }
 
 	//cachePrefix: where the loaders that need a scratch file put it (see VirtualMemory), the prefix
 	//of the stream's own scratch file. The files are read with the loaders of `registry`, which
@@ -80,6 +82,7 @@ protected:
 	bm3d::detail::Logger logger;
 	uint64_t vertex_count = 0;
 	bm3d::detail::InputOrigin input_origin;
+	bm3d::detail::WorkProgress *read_progress = nullptr;
 	bool single_precision_positions = false;
 	uint64_t current_triangle;   //used both for loading and streaming
 	uint64_t current_block;

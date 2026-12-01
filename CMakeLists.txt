@@ -131,6 +131,7 @@ add_library(bm3d_core STATIC
     src/build/model_saver.cpp
     src/build/node_texture_baker.cpp
     src/build/node_texture_store.cpp
+    src/build/progress_reporter.cpp
     src/build/texel_blanking.cpp
     src/build/texpyramid.cpp
     src/build/texture_encoder_pool.cpp

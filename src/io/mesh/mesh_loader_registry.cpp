@@ -48,7 +48,7 @@ std::unique_ptr<MeshLoader> MeshLoaderRegistry::create(const std::string &file, 
 	for(const Entry &entry: entries_)
 		if(endsWithNoCase(file, entry.extension)) {
 			std::unique_ptr<MeshLoader> loader = entry.factory(file, context);
-			loader->attach(context.origin);
+			loader->attach(context.origin, context.progress);
 			return loader;
 		}
 	throw Error("unsupported input file " + file + ": the formats read are " + namesOf(extensions()) +

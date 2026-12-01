@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <thread>
 
@@ -119,6 +120,7 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 
 	StreamSoup stream(cacheBase + "_stream", loaders_, logger_);
 	stream.setMaxMemory(maxMemory);
+	stream.setReadProgress(run.progress.work());
 	readMesh(stream, input);
 	run.origin = stream.origin();
 	warnOfSinglePrecision(input, stream, run);
@@ -132,6 +134,8 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	if(!layout.texCoords)
 		stream.textures.clear();
 
+	run.progress.meshRead(layout.texCoords);
+
 	// The block is made before the hierarchy, so that one that does not fit is refused at once
 	const std::string metadata = composeMetadata(attempt, input, &stream, extraMetadata);
 
@@ -139,8 +143,11 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	// as the output (the per-build temp folder), so they do not leak into the process working
 	// directory and are reclaimed with it.
 	const ColorSource colors = stream.hasFaceColors() ? ColorSource::Faces : ColorSource::Vertices;
-	ModelBuilder model(settings_, attempt.threads, layout, colors, cacheDir, logger_);
-	readingInput([&] { model.addTextures(stream.textures); });
+	ModelBuilder model(settings_, attempt.threads, layout, colors, cacheDir, logger_, run.progress.work());
+	if(layout.texCoords) {
+		run.progress.begin(BuildPhase::ReadingTextures);
+		readingInput([&] { model.addTextures(stream.textures); });
+	}
 
 	tree.reset(new KDTreeSoup(cacheBase + "_tree", settings_.adaptive));
 	tree->setMaxMemory(settings_.treeMemory());
@@ -149,26 +156,30 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	tree->setTrianglesPerBlock(attempt.nodeFaces);
 
 	// Build the hierarchy
+	run.progress.begin(BuildPhase::BuildingLevels);
 	model.build(*tree, stream);
 
 	// The file is written under another name in its folder and given its name only once it is
 	// complete: a save that fails (or a process killed while saving) leaves no half file under
 	// the output name, and does not remove one an earlier build left there.
+	run.progress.begin(BuildPhase::Saving);
 	model.save(output, metadata);
 }
 
 InputOrigin BuildPipeline::build(const std::string &input, const std::string &output, int threads,
-                                 const std::vector<bm3d::JsonMember> &extraMetadata) const {
+                                 const std::vector<bm3d::JsonMember> &extraMetadata,
+                                 const ProgressReporter::Callback &progress) const {
 	Attempt attempt;
 	attempt.threads = threads > 0 ? threads : int(std::max(1u, std::thread::hardware_concurrency()));
 	attempt.nodeFaces = settings_.nodeFaces;
 	const FallbackPolicy policy(attempt);
-	Run run;
+	Run run(progress);
 	const TryFunction makeTry = makeTry_ ? makeTry_ : TryFunction([&](const Attempt &next, Run &current) {
 		buildOnce(input, output, next, extraMetadata, current);
 	});
 	for(;;) {
 		try {
+			run.progress.beginAttempt();
 			makeTry(attempt, run);
 			break;
 		} catch(const TexturePackingError &error) {
@@ -184,8 +195,19 @@ InputOrigin BuildPipeline::build(const std::string &input, const std::string &ou
 		}
 	}
 
-	for(const std::string &warning: policy.summary(attempt))
-		warn(logger_, warning);
+	//The file is made. What is left to do is to tell the caller, and the caller may throw at any of
+	//it: then the build has failed and its file goes, as the contract of the build says nothing is
+	//left of a build that fails. The last thing is the report that it is done, so that no report
+	//of a build that is done comes before a warning that fails.
+	try {
+		for(const std::string &warning: policy.summary(attempt))
+			warn(logger_, warning);
+		run.progress.finish();
+	} catch(...) {
+		std::error_code ignored;
+		std::filesystem::remove(nativePath(output), ignored);
+		throw;
+	}
 	return run.origin;
 }
 

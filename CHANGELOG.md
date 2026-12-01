@@ -4,7 +4,7 @@ All notable changes to bm3d are listed here. The version is in `VERSION`.
 
 ## Unreleased
 
-Models with projected coordinates are built, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 are the same, metadata included.
+Models with projected coordinates are built, the command line and the library report how far a build has got, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 are the same, metadata included.
 
 - **Models far from 0 are built.** A survey in a projected system has a first vertex like
   `1200133.06 8179735.03 47.5`, where a float has steps of 0.125: the loaders stored the positions as
@@ -32,6 +32,20 @@ Models with projected coordinates are built, and `build()` returns what it found
 - **`build()` returns `BuildResult`.** The origin of the build, `double origin[3]`, in the units of the
   input: the position in the input is the position in the file plus it. It was `void`; a caller that
   ignores the return value is not changed.
+- **`BuildOptions::progress` and `bm3d --progress`.** The function is called with the phase
+  (`reading-mesh`, `reading-textures` for a model with textures, `building-levels`, `saving`, in that
+  order) and a fraction from 0 to 1, on the thread that called `build()`, each time the fraction grows
+  and each time the phase changes. The fraction never decreases, also when the build is tried again with
+  smaller nodes or without textures (the phases then start again from `reading-mesh`, and the fraction
+  keeps its value until the new try is past it); it is 1 only in the last report of a build that
+  succeeded, made after the file has its name and after the warnings of the end of the build. It is
+  worked out from the bytes of the mesh and of the textures read, the triangles of the levels made and
+  the nodes saved, never from a clock. An exception thrown by the function stops the build as one thrown
+  by `logger` does, and leaves no output. `--progress` prints `bm3d: progress <fraction> <phase>` on
+  standard output each time the whole percent changes: at most 101 lines, four decimals (cut, so only a
+  finished build prints `1.0000`), flushed, and never in the middle of a heartbeat line, which is as it
+  was. Giving the option twice is a usage error like a second `--threads`; the exit codes and the
+  output without the option are unchanged.
 
 ## 1.1.4
 

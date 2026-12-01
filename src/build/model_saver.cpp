@@ -11,7 +11,8 @@
 
 namespace bm3d::detail {
 
-void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::string &filename, const std::string &metadata) const {
+void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::string &filename, const std::string &metadata,
+                      WorkProgress *progress) const {
 	std::vector<Node> &nodes = dag.nodes();
 	std::vector<PatchRecord> &patches = dag.patches();
 
@@ -43,6 +44,9 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 
 	Bm3dWriter writer(filename, dag.layout(), {sink, static_cast<uint32_t>(patches.size()), static_cast<uint32_t>(textures.count())});
 
+	if(progress)
+		progress->expect(uint64_t(sink) + textures.count());
+
 	//NODES
 	for(uint32_t i = 0; i < sink; i++) {
 		const Node &node = nodes[i];
@@ -73,6 +77,8 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 			nodePatches[p].triangleOffset = encoded.groupEnds[p];
 
 		writer.addNode(record, nodePatches.data(), nodePatches.size(), encoded.stream.data(), encoded.stream.size());
+		if(progress)
+			progress->advance(1);
 	}
 
 	//TEXTURES
@@ -80,6 +86,8 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 	for(size_t texture = 0; texture < textures.count(); texture++) {
 		textures.read(texture, image);
 		writer.addTexture(image.data(), image.size());
+		if(progress)
+			progress->advance(1);
 	}
 
 	SphereRecord sphere;

@@ -37,6 +37,21 @@ private:
     ErrorKind kind_;
 };
 
+// How far a build has got, as build() tells it through BuildOptions::progress.
+struct BuildProgress {
+    // What the build is doing, one of "reading-mesh", "reading-textures" (only for a model with
+    // textures), "building-levels" and "saving", in that order. A string literal: the pointer is
+    // valid for ever. A build that is tried again with other settings (see the warnings of
+    // BuildOptions::logger) starts again from "reading-mesh".
+    const char* phase;
+    // The share of the build that is done, from 0 to 1. It never decreases during one call of
+    // build(), also when the build is tried again: it keeps its value until the new try is past
+    // it. It is 1 only in the last report of a build that succeeded, and is worked out from
+    // what the build has read and made (bytes, triangles, nodes), not from a clock, so that the
+    // same input gives the same reports.
+    double fraction;
+};
+
 struct BuildOptions {
     // The threads a build may keep busy, 1 to 4096; 0 means one per core.
     int threads = 0;
@@ -51,6 +66,12 @@ struct BuildOptions {
     // bytes of the input that are ignored). It is called on the thread that called build().
     // Empty: the warnings are dropped. The library writes nothing to the standard streams.
     std::function<void(const std::string& message)> logger;
+    // Called as the build goes on, each time the fraction grows and each time the phase changes,
+    // on the thread that called build(). The first report is the start of "reading-mesh"; the last
+    // is the fraction 1 of "saving", made after the output has its name (and after the warnings
+    // of the end of the build). An exception thrown by the function stops the build as one thrown
+    // by `logger` does. Empty: no reports, and the build does nothing to make them.
+    std::function<void(const BuildProgress& progress)> progress;
 };
 
 // What build() tells of the build it did.

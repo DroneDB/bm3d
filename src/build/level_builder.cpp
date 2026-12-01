@@ -49,8 +49,9 @@ void requireNodeVertices(size_t vertices, int triangles, const char *splitAlong)
 
 } //namespace
 
-LevelBuilder::LevelBuilder(ModelDag &dag, float scaling, NodeTextures *textures, ColorSource colors):
-	dag_(dag), scaling_(scaling), textures_(textures), colors_(colors) {
+LevelBuilder::LevelBuilder(ModelDag &dag, float scaling, NodeTextures *textures, ColorSource colors,
+                           WorkProgress *progress):
+	dag_(dag), scaling_(scaling), textures_(textures), colors_(colors), progress_(progress) {
 }
 
 void LevelBuilder::buildLevel(KDTreeSoup &input, StreamSoup &output, int level, float textureScale, bool keepTriangles) {
@@ -58,10 +59,11 @@ void LevelBuilder::buildLevel(KDTreeSoup &input, StreamSoup &output, int level, 
 		textures_->baker.beginLevel(level, textureScale);
 
 	for(unsigned int block = 0; block < input.nBlocks(); block++) {
-		if(textures_)
-			buildTexturedNode(input, output, block, level, keepTriangles);
-		else
-			buildPlainNode(input, output, block);
+		const int triangles = textures_ ? buildTexturedNode(input, output, block, level, keepTriangles)
+		                                : buildPlainNode(input, output, block);
+		//the node is in the graph: the point where the work of a level is counted
+		if(progress_)
+			progress_->advance(uint64_t(triangles));
 	}
 }
 
@@ -74,13 +76,13 @@ uint32_t LevelBuilder::storeChunk(const std::vector<unsigned char> &serialized) 
 	return chunk;
 }
 
-void LevelBuilder::buildPlainNode(KDTreeSoup &input, StreamSoup &output, unsigned int block) {
+int LevelBuilder::buildPlainNode(KDTreeSoup &input, StreamSoup &output, unsigned int block) {
 	Mesh mesh;
 	int ntriangles = 0;
 	{
 		Soup soup = input.get(block);
 		assert(soup.size() < (1<<16));
-		if(soup.size() == 0) return;
+		if(soup.size() == 0) return 0;
 
 		ntriangles = soup.size();
 		mesh.load(soup, colors_);
@@ -114,9 +116,10 @@ void LevelBuilder::buildPlainNode(KDTreeSoup &input, StreamSoup &output, unsigne
 
 	const uint32_t current = dag_.addNode(node, chunk, error, patches, NodeBox(&input, block));
 	streamTriangles(mesh, nface, current, output);
+	return ntriangles;
 }
 
-void LevelBuilder::buildTexturedNode(KDTreeSoup &input, StreamSoup &output, unsigned int block, int level, bool keepTriangles) {
+int LevelBuilder::buildTexturedNode(KDTreeSoup &input, StreamSoup &output, unsigned int block, int level, bool keepTriangles) {
 	TMesh mesh;
 	TMesh tmp; //this is needed saving a mesh with vertices on seams duplicated., and for node tex coordinates to be rearranged
 
@@ -124,7 +127,7 @@ void LevelBuilder::buildTexturedNode(KDTreeSoup &input, StreamSoup &output, unsi
 	{
 		Soup soup = input.get(block);
 		assert(soup.size() < (1<<16));
-		if(soup.size() == 0) return;
+		if(soup.size() == 0) return 0;
 
 		ntriangles = soup.size();
 		mesh.load(soup, colors_);
@@ -168,6 +171,7 @@ void LevelBuilder::buildTexturedNode(KDTreeSoup &input, StreamSoup &output, unsi
 
 	const uint32_t current = dag_.addNode(node, chunk, baked.error, patches, NodeBox(&input, block));
 	streamTriangles(mesh, nface, current, output);
+	return ntriangles;
 }
 
 } //namespace

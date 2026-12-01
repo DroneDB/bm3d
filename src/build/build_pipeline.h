@@ -13,6 +13,7 @@
 
 #include "build_settings.h"
 #include "fallback_policy.h"
+#include "progress_reporter.h"
 #include "../common/logger.h"
 #include "../format/json_object.h"
 #include "../io/mesh/input_origin.h"
@@ -28,8 +29,11 @@ namespace bm3d::detail {
 //memory or scratch space that ran out (ScratchError, std::bad_alloc).
 class BuildPipeline {
 public:
-	//What the tries of one build share: what the build found out about the input that must not be said twice.
+	//What the tries of one build share: who is told how far the build has got, which a try tells from
+	//its first phase on, and what the build found out about the input that must not be said twice.
 	struct Run {
+		explicit Run(const ProgressReporter::Callback &callback): progress(callback) {}
+		ProgressReporter progress;
 		//what the positions of the model are relative to, as the last try read the input
 		InputOrigin origin;
 		//the warning about a file of single precision positions has been given
@@ -49,10 +53,15 @@ public:
 	//Builds the model in the file `input` into the file `output`. threads: the threads the build may
 	//keep busy, 0 for one per core. extraMetadata: the members to store in the metadata block after
 	//the ones bm3d writes. The output is written under another name and renamed when it is complete:
-	//nothing is left at its name when the build fails, and a file that was there is left alone.
+	//nothing is left at its name when the build fails, and a file that was there is left alone,
+	//unless what fails is the warning or the report that comes after the file is made (the function
+	//that receives it throws), which takes the file this build made away too.
+	//progress, when not empty, is told how far the build has got (see ProgressReporter); the last
+	//thing the build does is to tell it that it is done.
 	//Returns the origin the positions of the model are relative to (see InputOrigin).
 	InputOrigin build(const std::string &input, const std::string &output, int threads,
-	                  const std::vector<bm3d::JsonMember> &extraMetadata) const;
+	                  const std::vector<bm3d::JsonMember> &extraMetadata,
+	                  const ProgressReporter::Callback &progress = ProgressReporter::Callback()) const;
 
 	//What is wrong with the members to store in the metadata block, or an empty string: that they
 	//make a block that does not fit in a file whatever the input is (the smallest block bm3d writes,

@@ -115,9 +115,9 @@ NodeTextureBaker::NodeTextureBaker(const Settings &settings, const Logger &logge
 	atlas_.storage_prefix = settings.scratchPrefix;
 }
 
-bool NodeTextureBaker::addTextures(std::vector<LoadTexture> &textures) {
+bool NodeTextureBaker::addTextures(std::vector<LoadTexture> &textures, WorkProgress *progress) {
 	if(textures.size()) {
-		bool success = atlas_.addTextures(textures);
+		bool success = atlas_.addTextures(textures, progress);
 		if(!success)
 			return false;
 	}

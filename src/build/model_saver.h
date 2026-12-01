@@ -11,6 +11,7 @@
 
 #include "model_dag.h"
 #include "node_texture_store.h"
+#include "../common/work_progress.h"
 #include "../compress/compressor.h"
 
 namespace bm3d::detail {
@@ -25,8 +26,10 @@ public:
 	//Writes the model to the file `filename`, nodes compressed as the settings say; `metadata` is the
 	//JSON object of the metadata block (see Bm3dWriter::finish). The file is written under another
 	//name and renamed when it is complete. The graph is reversed and saturated; the errors of its
-	//roots are replaced by their radius.
-	void save(ModelDag &dag, NodeTextureStore &textures, const std::string &filename, const std::string &metadata) const;
+	//roots are replaced by their radius. progress, when not null, is told the nodes and the textures
+	//written, as the work of the saving.
+	void save(ModelDag &dag, NodeTextureStore &textures, const std::string &filename, const std::string &metadata,
+	          WorkProgress *progress = nullptr) const;
 
 private:
 	CompressionSettings compression_;

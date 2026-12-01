@@ -42,8 +42,10 @@ public:
 	//threads: the threads the build keeps busy, the one that makes the nodes and threads - 1 that
 	//encode their textures meanwhile.
 	//colors: where the colours of the model come from, its faces or its vertices (see FaceColor)
+	//progress, when not null, is told the work of the stage that runs: the texture files read, the
+	//triangles of the levels made, the nodes saved (see WorkProgress)
 	ModelBuilder(const BuildSettings &settings, int threads, const VertexLayout &layout, ColorSource colors,
-	             const std::string &scratchDir, const Logger &logger);
+	             const std::string &scratchDir, const Logger &logger, WorkProgress *progress = nullptr);
 
 	//Reads the textures the materials of the input name into the pyramid; throws Error when one
 	//cannot be read. Nothing to do for a model without textures.
@@ -70,6 +72,7 @@ private:
 	LevelBuilder levels_;
 	HierarchyBuilder hierarchy_;
 	ModelSaver saver_;
+	WorkProgress *progress_;
 };
 
 } //namespace

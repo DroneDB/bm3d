@@ -1,6 +1,6 @@
 // bm3d: builds a multiresolution 3D model from an OBJ, PLY or STL mesh.
 //
-//   bm3d [--threads N] [--metadata <file.json>] <in.obj|ply|stl> <out>
+//   bm3d [--threads N] [--metadata <file.json>] [--progress] <in.obj|ply|stl> <out>
 //   bm3d --version
 //   bm3d --help
 //
@@ -9,7 +9,9 @@
 // shares an address space with the host.
 //
 // While the build runs, one line per heartbeat interval (15 s) is written to stdout, so a
-// supervisor that watches the program's output can tell a long build from a hang.
+// supervisor that watches the program's output can tell a long build from a hang. With
+// --progress each whole percent of the build is a line of its own too, "bm3d: progress 0.4200
+// building-levels" (at most 101 of them, the last one 1.0000 once the file is made).
 //
 // Paths are UTF-8 on every platform. On Windows the program reads its UTF-16 command line and
 // converts it, since the narrow argv of main is in the ANSI code page and cannot hold a model
@@ -31,6 +33,8 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cwchar>
 #include <filesystem>
@@ -106,7 +110,7 @@ std::chrono::milliseconds heartbeatInterval() {
 }
 
 void printUsage(std::ostream& out) {
-    out << "Usage: " << kProgram << " [--threads N] [--metadata <file.json>] <input> <output>\n"
+    out << "Usage: " << kProgram << " [--threads N] [--metadata <file.json>] [--progress] <input> <output>\n"
         << "       " << kProgram << " --version\n"
         << "       " << kProgram << " --help\n"
         << "Builds a multiresolution model from an OBJ, PLY or STL mesh (and the textures it names),\n"
@@ -115,6 +119,8 @@ void printUsage(std::ostream& out) {
         << " (default: one per core)\n"
         << "  --metadata <file>    a JSON object whose members are stored in the metadata of the file\n"
         << "                       (not generator, buildOptions, source or a name that starts with bm3d)\n"
+        << "  --progress           print \"" << kProgram << ": progress <0.0000 to 1.0000> <phase>\" on the standard output\n"
+        << "                       each time the whole percent of the build changes\n"
         << "Exit codes: 0 done, 1 the build failed, 2 the input is missing or invalid, 64 wrong command line.\n";
 }
 
@@ -124,12 +130,61 @@ int usageError(const std::string& message) {
     return kExitUsage;
 }
 
+// The lines the program writes to standard output. The heartbeat and the progress come from two
+// threads, so each line is written whole under one lock, and flushed: the reader is usually a pipe.
+class Output {
+public:
+    void line(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::cout << text << std::endl;
+    }
+
+private:
+    std::mutex mutex_;
+};
+
+// Prints a line "bm3d: progress <fraction> <phase>" each time the whole percent of the build
+// changes (the first report included), and so at most 101 times. The fraction has four decimals,
+// cut and not rounded: 0.99996 is 0.9999, because only a build that is done is 1.0000. The number is
+// made from integers, so that the locale cannot change its point.
+class ProgressPrinter {
+public:
+    explicit ProgressPrinter(Output& output) : output_(output) {}
+
+    void operator()(const bm3d::BuildProgress& progress) {
+        const int units = tenThousandths(progress.fraction);
+        if (units / 100 == percent_)
+            return;
+        percent_ = units / 100;
+        const std::string digits = std::to_string(10000 + units % 10000).substr(1);  // 4 digits, zeros first
+        output_.line(std::string(kProgram) + ": progress " + std::to_string(units / 10000) + "." + digits + " " +
+                     progress.phase);
+    }
+
+private:
+    // 0 to 10000, and 10000 only for 1
+    static int tenThousandths(double fraction) {
+        if (!(fraction > 0))
+            return 0;
+        if (fraction >= 1)
+            return 10000;
+        return std::min(9999, static_cast<int>(std::floor(fraction * 10000)));
+    }
+
+    Output& output_;
+    int percent_ = -1;
+};
+
 // Prints "bm3d: building <input> (<n> s)" at once and then every interval until stopped.
-// Every line is flushed: the reader is usually a pipe.
 class Heartbeat {
 public:
-    Heartbeat(std::string input, std::chrono::milliseconds interval)
-        : input_(std::move(input)), interval_(interval), thread_([this] { run(); }) {}
+    // The first line is printed here, before the thread starts, so that nothing the build prints
+    // comes before it
+    Heartbeat(Output& output, std::string input, std::chrono::milliseconds interval)
+        : output_(output), input_(std::move(input)), interval_(interval), start_(std::chrono::steady_clock::now()) {
+        print();
+        thread_ = std::thread([this] { run(); });
+    }
 
     ~Heartbeat() {
         {
@@ -144,22 +199,26 @@ public:
     Heartbeat& operator=(const Heartbeat&) = delete;
 
 private:
-    void run() {
-        const auto start = std::chrono::steady_clock::now();
-        std::unique_lock<std::mutex> lock(mutex_);
-        do {
-            const auto elapsed =
-                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start);
-            std::cout << kProgram << ": building " << input_ << " (" << elapsed.count() << " s)" << std::endl;
-        } while (!wake_.wait_for(lock, interval_, [this] { return stop_; }));
+    void print() {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_);
+        output_.line(std::string(kProgram) + ": building " + input_ + " (" + std::to_string(elapsed.count()) + " s)");
     }
 
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!wake_.wait_for(lock, interval_, [this] { return stop_; }))
+            print();
+    }
+
+    Output& output_;
     std::string input_;
     std::chrono::milliseconds interval_;
+    std::chrono::steady_clock::time_point start_;
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stop_ = false;
-    std::thread thread_;  // last: starts running when the members above are ready
+    std::thread thread_;
 };
 
 // Reads the metadata file into `text`. The reason it cannot be, or is not a JSON object, or an
@@ -189,7 +248,7 @@ int run(const std::vector<std::string>& args) {
 
     bm3d::BuildOptions options;
     std::string metadata;
-    bool hasThreads = false, hasMetadata = false;
+    bool hasThreads = false, hasMetadata = false, hasProgress = false;
     std::vector<std::string> paths;
 
     for (size_t i = 0; i < args.size(); ++i) {
@@ -212,6 +271,10 @@ int run(const std::vector<std::string>& args) {
                 metadata = value;
                 hasMetadata = true;
             }
+        } else if (arg == "--progress") {
+            if (hasProgress)
+                return usageError(arg + " is given twice");
+            hasProgress = true;
         } else if (arg == "--") {
             paths.insert(paths.end(), args.begin() + i + 1, args.end());
             break;
@@ -242,8 +305,13 @@ int run(const std::vector<std::string>& args) {
     // The warnings of the build go to the standard error stream, one line each
     options.logger = [](const std::string& message) { std::cerr << "Warning: " << message << std::endl; };
 
+    Output lines;
+    ProgressPrinter printProgress(lines);
+    if (hasProgress)
+        options.progress = [&printProgress](const bm3d::BuildProgress& progress) { printProgress(progress); };
+
     try {
-        Heartbeat heartbeat(input, heartbeatInterval());
+        Heartbeat heartbeat(lines, input, heartbeatInterval());
         bm3d::build(pathFromUtf8(input), pathFromUtf8(output), options);
         return kExitOk;
     } catch (const bm3d::Error& error) {

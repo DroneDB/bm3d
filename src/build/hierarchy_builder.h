@@ -32,7 +32,15 @@ public:
 		bool hasTextures = false;
 	};
 
-	HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels);
+	//progress, when not null, is told the triangles the levels have, as the levels are known (see
+	//plannedTriangles), for the work of building them; `levels` tells it how far each one has got
+	HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels, WorkProgress *progress = nullptr);
+
+	//The triangles of all the levels from one that has `triangles` of them, of which `keepLevels`, this one
+	//first, keep the triangles of the level below (see Settings::skipSimplifyLevels), each of the
+	//others having `scaling` of the triangles of the one before, until a level of at most `topNodeFaces`.
+	//A guess from the sizes alone, which the levels made prove or correct.
+	static uint64_t plannedTriangles(uint64_t triangles, int keepLevels, float scaling, unsigned int topNodeFaces);
 
 	//Makes the levels of the model streamed to `stream`, with the kd-tree `tree`, which is cleared
 	//and loaded again for each level
@@ -42,6 +50,7 @@ private:
 	Settings settings_;
 	ModelDag &dag_;
 	LevelBuilder &levels_;
+	WorkProgress *progress_;
 };
 
 } //namespace

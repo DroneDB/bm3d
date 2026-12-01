@@ -23,6 +23,7 @@ for more details.
 #include <vector>
 #include "input_origin.h"
 #include "trianglesoup.h"
+#include "../../common/work_progress.h"
 
 class LoadTexture {
 public:
@@ -49,11 +50,13 @@ public:
 	MeshLoader &operator=(const MeshLoader &) = delete;
 
 	//What the loader shares with the others of the same build, given before it reads: the origin
-	//that the positions of all the files are placed relative to (the first position read sets it).
-	//A loader that is not attached keeps an origin of its own.
-	void attach(bm3d::detail::InputOrigin *sharedOrigin) {
+	//that the positions of all the files are placed relative to (the first position read sets it),
+	//and who is told how far the reading has got. Either may be null: a loader that is not
+	//attached keeps an origin of its own and tells nobody.
+	void attach(bm3d::detail::InputOrigin *sharedOrigin, bm3d::detail::WorkProgress *progress) {
 		if(sharedOrigin)
 			origin_ = sharedOrigin;
+		meter.attach(progress);
 	}
 
 	virtual void setMaxMemory(uint64_t max_memory) = 0;
@@ -82,6 +85,8 @@ public:
 protected:
 	//the origin positions are placed relative to (see InputOrigin::place)
 	bm3d::detail::InputOrigin &origin() { return *origin_; }
+	//the position of the reading in the units the loader expects (see WorkMeter)
+	bm3d::detail::WorkMeter meter;
 
 	std::vector<LoadTexture> texture_filenames;
 	int texOffset = 0;

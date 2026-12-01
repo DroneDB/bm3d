@@ -93,6 +93,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/mesh_loader_registry_test.cpp
     unit/metadata_test.cpp
     unit/obj_materials_test.cpp
+    unit/progress_reporter_test.cpp
     unit/scratch_errors_test.cpp
     unit/sha256_test.cpp
     unit/simplification_test.cpp
@@ -110,6 +111,7 @@ bm3d_add_tests(bm3d_integration_tests integration
     integration/leaf_precision_test.cpp
     integration/logger_test.cpp
     integration/mesh_formats_test.cpp
+    integration/progress_test.cpp
     integration/projected_coordinates_test.cpp
     integration/simplified_levels_test.cpp
     integration/texture_formats_test.cpp

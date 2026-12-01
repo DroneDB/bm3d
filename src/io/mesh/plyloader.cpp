@@ -305,6 +305,7 @@ void PlyLoader::cacheVertices() {
 	for(uint64_t i = 0; i < n_vertices; i++) {
 		Vertex &v = vertices[i];
 		readElement(&vertex, "vertex", i, n_vertices);
+		meter.at(i);
 		origin().place(vertex.v, v.v, [&]() {
 			return "vertex " + std::to_string(i) + " of ply file " + filename;
 		});
@@ -377,8 +378,11 @@ uint32_t PlyLoader::getTriangles(uint32_t size, Triangle *buffer) {
 	if(faces_element == -1)
 		throw bm3d::detail::Error("ply file " + filename + " has no faces");
 
-	if(current_triangle == 0)
+	if(current_triangle == 0) {
+		//the file is counted in its elements: a vertex and a face are one unit each
+		meter.begin(n_vertices + n_triangles);
 		cacheVertices();
+	}
 
 	uint32_t count = 0;
 
@@ -386,8 +390,11 @@ uint32_t PlyLoader::getTriangles(uint32_t size, Triangle *buffer) {
 	//like the OBJ faces; a face whose triangles do not all fit in buffer goes on in the next call
 	while(count < size) {
 		if(face_corner == 0) {
-			if(current_triangle >= n_triangles)
+			if(current_triangle >= n_triangles) {
+				meter.end(n_vertices + n_triangles);
 				break;
+			}
+			meter.at(n_vertices + current_triangle);
 			readFace();
 		}
 

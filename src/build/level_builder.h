@@ -15,6 +15,7 @@
 #include "node_texture_baker.h"
 #include "node_texture_store.h"
 #include "texture_encoder_pool.h"
+#include "../common/work_progress.h"
 
 class KDTreeSoup;
 class StreamSoup;
@@ -41,7 +42,9 @@ public:
 	//scaling: the share of the triangles of a node kept by the simplification, as the nodes of
 	//the next level hold them. textures: null for a model without textures. colors: where the
 	//colours of the model come from (see FaceColor).
-	LevelBuilder(ModelDag &dag, float scaling, NodeTextures *textures, ColorSource colors = ColorSource::Vertices);
+	//progress, when not null, is told the triangles of each node as it is made (see WorkProgress)
+	LevelBuilder(ModelDag &dag, float scaling, NodeTextures *textures, ColorSource colors = ColorSource::Vertices,
+	             WorkProgress *progress = nullptr);
 
 	//Makes the nodes of `level` from the cells of `input` and streams their simplified triangles to
 	//`output`. textureScale: the side of the textures of this level relative to the level below.
@@ -50,8 +53,9 @@ public:
 	void buildLevel(KDTreeSoup &input, StreamSoup &output, int level, float textureScale, bool keepTriangles);
 
 private:
-	void buildPlainNode(KDTreeSoup &input, StreamSoup &output, unsigned int block);
-	void buildTexturedNode(KDTreeSoup &input, StreamSoup &output, unsigned int block, int level, bool keepTriangles);
+	//both return the triangles of the node, 0 for a block with none
+	int buildPlainNode(KDTreeSoup &input, StreamSoup &output, unsigned int block);
+	int buildTexturedNode(KDTreeSoup &input, StreamSoup &output, unsigned int block, int level, bool keepTriangles);
 	//moves the serialized node to a chunk of the graph and returns its index
 	uint32_t storeChunk(const std::vector<unsigned char> &serialized);
 
@@ -59,6 +63,7 @@ private:
 	float scaling_;
 	NodeTextures *textures_;
 	ColorSource colors_;
+	WorkProgress *progress_;
 };
 
 } //namespace

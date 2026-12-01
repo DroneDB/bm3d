@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <algorithm>
 #include <assert.h>
 #include <math.h>
@@ -171,10 +172,30 @@ void TexAtlas::addTextures(std::vector<Image>& textures) {
 	}
 }
 
-bool TexAtlas::addTextures(std::vector<LoadTexture> &textures) {
+bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::WorkProgress *progress) {
+	//the size of each file, which is the work of reading it; a file that cannot be measured is left
+	//for the reading to refuse
+	std::vector<uint64_t> bytes(textures.size(), 0);
+	if(progress) {
+		uint64_t total = 0;
+		for(size_t i = 0; i < textures.size(); i++) {
+			std::error_code error;
+			const uint64_t size = std::filesystem::file_size(bm3d::detail::nativePath(textures[i].filename), error);
+			bytes[i] = error ? 0 : size;
+			total += bytes[i];
+		}
+		progress->expect(2 * total);
+	}
+	const auto read = [&](size_t i) {
+		if(progress)
+			progress->advance(bytes[i]);
+	};
+
 	SampleHistogram samples;
-	for(const LoadTexture &texture: textures)
-		addWideSamples(texture.filename, samples);
+	for(size_t i = 0; i < textures.size(); i++) {
+		addWideSamples(textures[i].filename, samples);
+		read(i);
+	}
 	const ToneMap toneMap = ToneMap::stretch(samples);
 
 	pyramids.resize(textures.size());
@@ -184,6 +205,7 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures) {
 		if(!ok) {
 			throw bm3d::detail::Error("could not load texture: " + textures[i].filename);
 		}
+		read(i);
 	}
 	return true;
 }

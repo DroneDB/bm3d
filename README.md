@@ -109,7 +109,7 @@ workflow runs them.
 
 ## 4. Command line
 
-    bm3d [--threads N] [--metadata <file.json>] <in.obj|ply|stl> <out.bm3d>
+    bm3d [--threads N] [--metadata <file.json>] [--progress] <in.obj|ply|stl> <out.bm3d>
     bm3d --version
     bm3d --help
 
@@ -119,11 +119,23 @@ workflow runs them.
   with their values unchanged. The top-level keys `generator`, `buildOptions`, `source` and any
   that starts with `bm3d` are reserved, a key cannot be given twice, and the whole block is at
   most 1 MiB: anything else is a wrong command line (exit code 64), refused before the build starts.
+- `--progress` prints a line `bm3d: progress <fraction> <phase>` to standard output each time the whole
+  percent of the build changes: the fraction has four decimals, from `0.0000` to `1.0000`, and the
+  phase is `reading-mesh`, `reading-textures` (only for a model with textures), `building-levels` or
+  `saving`. There are at most 101 lines, the first is `0.0000 reading-mesh` and the last `1.0000
+  saving`, which comes only once the output file exists: a build that fails never prints it (the
+  fraction is cut to four decimals, not rounded, so 0.99996 is `0.9999`). A build that is tried again
+  with smaller nodes or without textures (see the warnings on standard error) starts from
+  `reading-mesh` again, and the fraction keeps its value until the new try is past it. The fraction
+  comes from what the build has read and made (bytes of the mesh and of the textures, triangles of
+  the levels, nodes saved), not from a clock. The option changes no exit code, and without it the
+  output is what it was. Giving it twice is a wrong command line, as it is for `--threads`.
 - `--version` prints `bm3d <version> (format <N>)`, for example `bm3d 1.1.4 (format 1)`.
 - The output is always corto-compressed; there is no option to turn compression off.
 - The input type is chosen by the extension, in any letter case.
-- While it works, bm3d prints a progress line to standard output when it starts and then every
-  15 seconds.
+- While it works, bm3d prints a line to standard output when it starts and then every 15 seconds
+  (`bm3d: building <input> (<n> s)`), so that a supervisor can tell a long build from a hang. The
+  lines of `--progress` come between them, each one whole.
 - Exit codes: 0 the file was written; 1 the build failed after the input was read, or memory or
   scratch space ran out while it was read; 2 the input (the mesh or a texture its materials
   name) is missing, unreadable or cannot be parsed, or the model is too far from the first vertex of

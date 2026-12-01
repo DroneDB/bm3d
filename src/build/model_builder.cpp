@@ -43,7 +43,8 @@ HierarchyBuilder::Settings hierarchySettings(const BuildSettings &settings, cons
 } //namespace
 
 ModelBuilder::ModelBuilder(const BuildSettings &settings, int threads, const VertexLayout &layout,
-                           ColorSource colors, const std::string &scratchDir, const Logger &logger):
+                           ColorSource colors, const std::string &scratchDir, const Logger &logger,
+                           WorkProgress *progress):
 	settings_(settings), layout_(layout), encoder_(settings.textureQuality),
 	dag_(layout, cacheName(scratchDir, "cache_chunks")),
 	store_(cacheName(scratchDir, "cache_tex")),
@@ -52,14 +53,15 @@ ModelBuilder::ModelBuilder(const BuildSettings &settings, int threads, const Ver
 		store_.store(texture, encoded);
 	}) : nullptr),
 	textures_(layout.texCoords ? new NodeTextures{*baker_, store_, *encoders_} : nullptr),
-	levels_(dag_, settings.scaling, textures_.get(), colors),
-	hierarchy_(hierarchySettings(settings, layout), dag_, levels_),
-	saver_(settings.compression) {
+	levels_(dag_, settings.scaling, textures_.get(), colors, progress),
+	hierarchy_(hierarchySettings(settings, layout), dag_, levels_, progress),
+	saver_(settings.compression),
+	progress_(progress) {
 	dag_.setMaxMemory(settings.buildMemory());
 }
 
 void ModelBuilder::addTextures(std::vector<LoadTexture> &textures) {
-	if(baker_ && !baker_->addTextures(textures))
+	if(baker_ && !baker_->addTextures(textures, progress_))
 		throw Error("Failed to initialize texture atlas");
 }
 
@@ -80,7 +82,7 @@ void ModelBuilder::build(KDTreeSoup &tree, StreamSoup &stream) {
 void ModelBuilder::save(const std::string &output, const std::string &metadata) {
 	if(layout_.normals)
 		DagOps(dag_).uniformNormals();
-	saver_.save(dag_, store_, output, metadata);
+	saver_.save(dag_, store_, output, metadata, progress_);
 }
 
 } //namespace

@@ -61,6 +61,7 @@ private:
 	VirtualArray<Vertex> vertices;
 	std::vector<float> vtxtuv;
 	std::vector<Corner> corners;
+	uint64_t file_size = 0; //the size of the file, which the three passes over it are counted in
 	uint64_t n_vertices;
 	uint64_t n_normals = 0;
 	uint64_t n_triangles;

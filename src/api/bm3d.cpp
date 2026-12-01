@@ -110,7 +110,7 @@ BuildResult build(const std::filesystem::path& input, const std::filesystem::pat
         NumericLocaleGuard numericLocaleGuard;
 
         const detail::InputOrigin origin = detail::BuildPipeline(detail::BuildSettings(), options.logger)
-                                               .build(inputPath, outputPath, options.threads, extraMetadata);
+                                               .build(inputPath, outputPath, options.threads, extraMetadata, options.progress);
         BuildResult result;
         for (int k = 0; k < 3; ++k)
             result.origin[k] = origin.axis(k);
