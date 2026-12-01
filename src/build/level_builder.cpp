@@ -125,6 +125,7 @@ void LevelBuilder::buildLevel(KDTreeSoup &input, StreamSoup &output, int level, 
 	std::deque<Job> jobs;
 	unsigned next = 0;
 	size_t unasked = 0; //the index in jobs of the first node whose tiles the cache was not asked for
+	bool starting = true; //no node after one that failed
 	bool failed = false;
 	const auto isDone = [](const Job &job) {
 		return job.empty || job.failure || (job.product.isValid() && job.product.isDone());
@@ -139,12 +140,15 @@ void LevelBuilder::buildLevel(KDTreeSoup &input, StreamSoup &output, int level, 
 
 	for(;;) {
 		//start nodes while the window is not full; none after a node failed
-		while(!failed && next < blocks && jobs.size() < window)
+		while(starting && next < blocks && jobs.size() < window) {
 			jobs.push_back(startNode(where, next++));
+			starting = !jobs.back().failure;
+		}
 		if(jobs.empty())
 			break;
 		if(!failed && unasked < jobs.size()) {
 			failed = !askForTiles(jobs[unasked++]);
+			starting = starting && !failed;
 			while(!jobs.empty() && unasked > 0 && isDone(jobs.front()))
 				commitFront();
 		} else {
@@ -167,6 +171,17 @@ uint32_t LevelBuilder::storeChunk(const std::vector<unsigned char> &serialized) 
 LevelBuilder::Job LevelBuilder::startNode(const Level &level, unsigned block) {
 	Job job;
 	job.block = block;
+	try {
+		startStages(level, job);
+	} catch(...) {
+		job.failure = std::current_exception();
+	}
+	return job;
+}
+
+void LevelBuilder::startStages(const Level &level, Job &job) {
+	const unsigned block = job.block;
+	probe(NodeStage::Start, block, job.warnings->sink());
 	//The triangles of the cell are copied out of the kd-tree, which maps its blocks for one reader at a time
 	std::vector<Triangle> triangles;
 	{
@@ -174,7 +189,7 @@ LevelBuilder::Job LevelBuilder::startNode(const Level &level, unsigned block) {
 		assert(soup.size() < (1<<16));
 		if(soup.size() == 0) {
 			job.empty = true;
-			return job;
+			return;
 		}
 		triangles.assign(soup.elements, soup.elements + soup.size());
 	}
@@ -186,7 +201,7 @@ LevelBuilder::Job LevelBuilder::startNode(const Level &level, unsigned block) {
 		job.product = executor.submit([this, input, triangles = std::move(triangles), block, warnings]() mutable {
 			return makePlainNode(*input, triangles, block, warnings->sink());
 		});
-			return job;
+		return;
 	}
 	KDTreeSoup *input = level.input;
 	const int levelNumber = level.level;
@@ -212,12 +227,11 @@ LevelBuilder::Job LevelBuilder::startNode(const Level &level, unsigned block) {
 		planned->plan = textures_->baker.plan(planned->split, levelNumber, !keepTriangles, warnings->sink());
 		return planned;
 	});
-	return job;
 }
 
 bool LevelBuilder::askForTiles(Job &job) {
-	if(job.empty)
-		return true;
+	if(job.failure)
+		return false;
 	if(!job.planned.isValid())
 		return true;
 	OrderedExecutor &executor = workers_.executor;

@@ -41,7 +41,7 @@ struct NodeTextures {
 };
 
 //The stages of a node a test may stop at (see LevelBuilder::setStageProbe)
-enum class NodeStage { Prepare, Compose };
+enum class NodeStage { Start, Prepare, Compose };
 
 //Makes one level of the model. The cells of the kd-tree are the nodes of the level: each is
 //serialized into a chunk of the graph (with the texture it is given, if the model has textures),
@@ -76,7 +76,7 @@ public:
 	void buildLevel(KDTreeSoup &input, StreamSoup &output, int level, float textureScale, bool keepTriangles);
 
 	//For a test of the order of warnings and failures: called, on whichever thread runs it, at the start of
-	//each stage of each node, with the cell of the node and where the warnings of the node go; what it
+	//each stage of each node (Start on the calling thread, when its triangles are copied), with the cell of the node and where the warnings of the node go; what it
 	//throws is the failure of the node at that stage
 	using StageProbe = std::function<void(unsigned block, NodeStage stage, const Logger &warnings)>;
 	void setStageProbe(const StageProbe &probe) { probe_ = probe; }
@@ -87,7 +87,9 @@ private:
 	struct Job;
 	struct Level;
 
+	//A node on its way; what goes wrong on the calling thread is the node's failure
 	Job startNode(const Level &level, unsigned block);
+	void startStages(const Level &level, Job &job);
 	std::shared_ptr<PlannedNode> prepareTexturedNode(const Level &level, std::vector<Triangle> &triangles, unsigned block, const Logger &warnings);
 	NodeProduct composeTexturedNode(PlannedNode &planned, TextureDrawing &drawing, unsigned block, const Logger &warnings);
 	NodeProduct makePlainNode(KDTreeSoup &input, std::vector<Triangle> &triangles, unsigned block, const Logger &warnings);

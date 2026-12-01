@@ -133,6 +133,14 @@ struct Model {
     fs::path input;
 };
 
+const char* nameOf(NodeStage stage) {
+    switch (stage) {
+    case NodeStage::Start: return "start";
+    case NodeStage::Prepare: return "prepare";
+    default: return "compose";
+    }
+}
+
 // A probe that says what each node gives at the first level (the first time each stage of a cell is
 // seen): `warnAt` is the cells that warn at the start of their first stage, `failures` the cells and
 // stages that fail, after the warning
@@ -158,11 +166,11 @@ struct Script {
                 if (!seen->stages.insert({block, int(stage)}).second)
                     return;
             }
-            if (warnAt.count(block))
+            if (warnAt.count(block) && stage != NodeStage::Start)
                 warn(warnings, "cell " + std::to_string(block) + (stage == NodeStage::Prepare ? " prepared" : " composed"));
             for (const auto& [failing, failingStage] : failures)
                 if (failing == block && failingStage == stage)
-                    throw Error("cell " + std::to_string(block) + " failed at " + (stage == NodeStage::Prepare ? "prepare" : "compose"));
+                    throw Error("cell " + std::to_string(block) + " failed at " + nameOf(stage));
         };
     }
 
@@ -236,6 +244,36 @@ TEST_P(LevelBuilderOrder, aNodeThatFailsEarlyDoesNotHideAnEarlierNodeThatFailsLa
         script.failures = {{2, NodeStage::Compose}, {3, NodeStage::Prepare}};
         const Outcome outcome = model.build(threads, script.probe());
         EXPECT_EQ(outcome.error, "cell 2 failed at compose") << threads << " threads";
+    }
+}
+
+TEST_P(LevelBuilderOrder, aNodeWhoseTrianglesCannotBeReadDoesNotHideAnEarlierNodeThatFailsLater) {
+    // the triangles of a cell are read on the calling thread, which is ahead of the threads that make the nodes before it
+    const Model model(GetParam());
+    for (int threads : {1, 2, 16}) {
+        for (NodeStage earlier : {NodeStage::Prepare, NodeStage::Compose}) {
+            Script script;
+            script.warnAt = {1, 2, 4};
+            script.failures = {{2, earlier}, {3, NodeStage::Start}};
+            const Outcome outcome = model.build(threads, script.probe());
+            EXPECT_EQ(outcome.error, std::string("cell 2 failed at ") + nameOf(earlier)) << threads << " threads";
+            std::vector<std::string> expected = {"cell 1 prepared", "cell 1 composed", "cell 2 prepared"};
+            if (earlier == NodeStage::Compose)
+                expected.push_back("cell 2 composed");
+            EXPECT_EQ(outcome.warnings, expected) << threads << " threads";
+        }
+    }
+}
+
+TEST_P(LevelBuilderOrder, aNodeWhoseTrianglesCannotBeReadIsTheFailureOfTheBuildAfterTheWarningsOfTheNodesBeforeIt) {
+    const Model model(GetParam());
+    for (int threads : {1, 2, 16}) {
+        Script script;
+        script.warnAt = {1, 2, 4};
+        script.failures = {{3, NodeStage::Start}, {5, NodeStage::Start}};
+        const Outcome outcome = model.build(threads, script.probe());
+        EXPECT_EQ(outcome.error, "cell 3 failed at start") << threads << " threads";
+        EXPECT_EQ(outcome.warnings, (std::vector<std::string>{"cell 1 prepared", "cell 1 composed", "cell 2 prepared", "cell 2 composed"})) << threads << " threads";
     }
 }
 
