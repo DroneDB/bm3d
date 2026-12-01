@@ -156,8 +156,9 @@ export class Instance {
 		const mesh = t.mesh;
 		const n = mesh.nodeCount;
 
-		if (t.sameResolution && t.selected !== null) {
-			// Nothing to do when the view did not change, every node chosen is there and none is waited for
+		if (t.sameResolution && t.selected !== null && t.currentError === t.context.currentError) {
+			// Nothing to do when the view and the target error did not change, every node chosen is there
+			// and none is waited for
 			let allOk = true;
 			for (let i = 0; i < n; i++) {
 				if (t.selected[i] && mesh.status[i] === ABSENT) {

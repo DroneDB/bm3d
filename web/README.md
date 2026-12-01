@@ -92,7 +92,8 @@ if (shape && shape.extents[2] < 0.02 * shape.extents[0]) {
 
 `getTargetError(gl)`/`setTargetError(gl, pixels)` (default 2) and `getMaxCacheSize(gl)`/
 `setMaxCacheSize(gl, bytes)` (default 512 MiB, an estimate of what the nodes occupy) tune the view
-for all the models drawn on one WebGL context.
+for all the models drawn on one WebGL context. A new target error applies to the next frame that is
+drawn, without the camera moving.
 
 ### Metadata
 

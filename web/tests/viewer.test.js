@@ -119,6 +119,79 @@ describe('the traversal', () => {
 		const fine = instance.selected.reduce((sum, s) => sum + s, 0);
 		expect(fine).toBeGreaterThan(coarse);
 	});
+
+	describe('when the target error changes and the view does not', () => {
+		// From a distance of 160 the root is 3.0 pixels from the real model, the nodes below it 1.5, the leaves 0.76:
+		// a target error of 4 takes the root alone, 1 takes the root and the nodes below it.
+		const selectedCount = (instance) => instance.selected.reduce((sum, s) => sum + s, 0);
+
+		it('asks for the nodes a smaller target error needs', async () => {
+			const instance = await openInstance(model({ textures: false }));
+			const context = getContext(instance.gl);
+			instance.mesh.status[0] = READY;
+			setTargetError(instance.gl, 4);
+			look(instance, 160);
+			look(instance, 160);
+			expect(context.candidates).toEqual([]);
+
+			setTargetError(instance.gl, 1);
+			look(instance, 160); // the camera did not move
+			expect(context.candidates.map((c) => c.id).sort()).toEqual([1, 2]);
+			expect(instance.currentError).toBe(1);
+		});
+
+		it('chooses fewer nodes for a larger target error', async () => {
+			const instance = await openInstance(model({ textures: false }));
+			instance.mesh.status.fill(READY);
+			setTargetError(instance.gl, 1);
+			look(instance, 160);
+			expect(selectedCount(instance)).toBe(3);
+
+			setTargetError(instance.gl, 4);
+			look(instance, 160);
+			expect(Array.from(instance.selected)).toEqual([1, 0, 0, 0, 0, 0]);
+		});
+
+		it('does not traverse again when nothing changed', async () => {
+			const instance = await openInstance(model({ textures: false }));
+			instance.mesh.status.fill(READY);
+			setTargetError(instance.gl, 1);
+			look(instance, 160);
+			look(instance, 160);
+			const selected = instance.selected;
+			look(instance, 160);
+			expect(instance.selected).toBe(selected);
+
+			setTargetError(instance.gl, 4);
+			look(instance, 160);
+			expect(instance.selected).not.toBe(selected);
+			const again = instance.selected;
+			look(instance, 160);
+			expect(instance.selected).toBe(again);
+		});
+
+		it('applies to every instance on the context, each against its own last traversal', async () => {
+			const one = await openInstance(model({ textures: false }));
+			const two = new Instance(one.gl);
+			const loaded = new Promise((resolve, reject) => {
+				two.onLoad = resolve;
+				two.onError = reject;
+			});
+			two.open(await serve(model({ textures: false })));
+			await loaded;
+			for (const instance of [one, two]) {
+				instance.mesh.status.fill(READY);
+				setTargetError(one.gl, 1);
+				look(instance, 160);
+				expect(selectedCount(instance)).toBe(3);
+			}
+			setTargetError(one.gl, 4);
+			for (const instance of [one, two]) {
+				look(instance, 160);
+				expect(selectedCount(instance)).toBe(1);
+			}
+		});
+	});
 });
 
 /** A renderer as far as Bm3dObject uses one. */
@@ -146,6 +219,28 @@ describe('Bm3dObject', () => {
 		object.onAfterRender(renderer, null, camera, object.geometry, object.material);
 		expect(Array.from(object.geometry.instance.viewport)).toEqual([0, 0, 1600, 1600]);
 		expect(getContext(renderer.getContext()).frame).toBe(7);
+	});
+
+	it('asks for the nodes a new target error needs without the camera moving', async () => {
+		const { object, renderer } = await loadObject(model({ textures: false }));
+		const context = getContext(renderer.getContext());
+		const instance = object.geometry.instance;
+		instance.mesh.status[0] = READY;
+		const { camera } = view(160);
+		object.updateMatrixWorld();
+		object.modelViewMatrix.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld);
+		const draw = () => object.onAfterRender(renderer, null, camera, object.geometry, object.material);
+
+		// In the 1600 pixels of this view the root is 6 pixels from the model, the nodes below it 3
+		setTargetError(renderer.getContext(), 4);
+		draw();
+		draw();
+		expect(context.pending).toBe(0);
+
+		setTargetError(renderer.getContext(), 2);
+		draw(); // the same camera
+		expect(context.pending).toBe(1);
+		object.dispose();
 	});
 
 	it('makes a material that shows vertex colours as unsigned bytes and a texture, without the removed three.js constants', async () => {
