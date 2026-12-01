@@ -125,8 +125,11 @@ has no hole while it changes (a node that appears while its parent is still appe
 that stops being selected, or is dropped, goes at once, and one that comes back appears again. The nodes that are
 drawn when `model.fade` is turned on stay as they are; those that are drawn later appear.
 
-Each camera that draws the model (a split view, an inset, the eyes of a headset) has a fade of its own. A new camera
-starts from what the last one drew.
+Each camera that draws the model (a split view, an inset, the eyes of a headset) has a fade of its own. A fade needs one
+camera object for each view that stays: keep the camera from frame to frame, and do not move one camera between two
+renders of a frame. (A single view may have a new camera in each frame: it starts from what the last one drew.) Views that
+cannot be told from each other start the fade of each other's nodes again in each frame: after about 30 frames those nodes
+are drawn without a fade.
 
 The fade applies to the material the viewer makes, and to every material of three.js that you give it or set
 on the object later (`MeshBasicMaterial`, `MeshStandardMaterial` and the others): the viewer adds a few lines to its
@@ -134,8 +137,9 @@ fragment shader with `onBeforeCompile`, after your own `onBeforeCompile`, and ad
 tells three.js which programs are the same (`customProgramCacheKey`, yours is kept), so the material is compiled
 once more the first time the object draws with a `fade` above 0. You can replace or chain either function later, or copy
 them to another material: the code is added once. The same goes for the `overrideMaterial` of a scene (a pass that
-draws depths or normals). A `ShaderMaterial` or `RawShaderMaterial` is not changed: it draws as with a `fade` of 0, so
-a pass with one shows the new nodes whole while the others still show a part of them. Once a fade is over every
+draws depths or normals). A `ShaderMaterial` or `RawShaderMaterial`, or a material whose two functions cannot be set (it
+is frozen, or they are properties with a getter), is not changed: it draws as with a `fade` of 0, so a pass with one
+shows the new nodes whole while the others still show a part of them. Once a fade is over every
 material draws exactly as it does with a `fade` of 0.
 
 While a fade is going on `onUpdate` is called for each frame (before the next one: draw again in it, and the fade

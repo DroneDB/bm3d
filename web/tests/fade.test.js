@@ -111,6 +111,22 @@ describe('the value of a node', () => {
 		expect(Array.from(fade.values.subarray(0, 3))).toEqual([1, 1, 1]); // stays at 1
 	});
 
+	it('stays at 1 for a node that has reached it when the fade is made longer, and starts again when it is not selected', () => {
+		const mesh = fadeMesh();
+		const fade = new FadeValues(6);
+		fade.update(mesh, select(6, 0, 1), 0, 100);
+		fade.update(mesh, select(6, 0, 1), 100, 100);
+		expect(fade.values[1]).toBe(1);
+		expect(fade.update(mesh, select(6, 0, 1), 110, 1000)).toBe(false);
+		expect(fade.values[1]).toBe(1);
+		expect(fade.update(mesh, select(6, 0, 1, 3), 120, 1000)).toBe(true); // a new one has the new time
+		fade.update(mesh, select(6, 0, 1, 3), 620, 1000);
+		expect(fade.values[3]).toBe(0.5);
+		fade.update(mesh, select(6, 0), 630, 1000);
+		fade.update(mesh, select(6, 0, 1), 640, 1000);
+		expect(fade.values[1]).toBe(0);
+	});
+
 	it('is the smallest of its own and those of its parents, over several levels', () => {
 		const mesh = fadeMesh();
 		const fade = new FadeValues(6);
@@ -658,6 +674,46 @@ describe('the fade of one object that several cameras draw', () => {
 		expect(frame(instance, gl, {}, [0, 1, 3], 600)).toEqual([1, 1, 1]);
 		instance.clock = () => 2000;
 		expect(instance.fading).toBe(false);
+	});
+
+	it('ends, and all nodes are drawn, for a host that makes a camera for each frame and draws an inset after it', async () => {
+		const { gl, instance } = await openFading();
+		instance.schedule = () => {};
+		let now = 0;
+		for (let i = 0; i < 100; i++, now += 16) {
+			frame(instance, gl, {}, [0, 1, 3], now);
+			frame(instance, gl, inset, [0, 2], now);
+		}
+		expect(frame(instance, gl, {}, [0, 1, 3], now)).toEqual([1, 1, 1]);
+		expect(frame(instance, gl, inset, [0, 2], now)).toEqual([1, 1]);
+		expect(drawn(instance, gl, [0, 1, 3], now, {})).toEqual([['draw', 3, 3], ['draw', 4, 4], ['draw', 12, 0]]);
+		instance.clock = () => now + 2000;
+		expect(instance.fading).toBe(false);
+		expect(instance.fadeViews.unfinished.size).toBeLessThan(120);
+		frame(instance, gl, inset, [0, 2], now + 2000);
+		expect(instance.fadeViews.unfinished.size).toBe(0);
+	});
+
+	it('ends, and all nodes are drawn, for a host that moves one camera between two renders in each frame', async () => {
+		for (const step of [16, 1000]) { // also when a frame takes longer than the fade
+			const { gl, instance } = await openFading();
+			instance.schedule = () => {};
+			let now = 0;
+			for (let i = 0; i < 100; i++, now += step) {
+				frame(instance, gl, main, [0, 1, 3], now);
+				frame(instance, gl, main, [0, 2], now);
+			}
+			for (let i = 0; i < 5; i++, now += step) {
+				expect(frame(instance, gl, main, [0, 1, 3], now)).toEqual([1, 1, 1]);
+				expect(instance.fading).toBe(false);
+				expect(frame(instance, gl, main, [0, 2], now)).toEqual([1, 1]);
+				expect(instance.fading).toBe(false);
+			}
+			// when the host draws as it should, the nodes fade again
+			for (const later of [0, 300]) frame(instance, gl, main, [0, 1, 3], now + later);
+			frame(instance, gl, main, [0], now + 400);
+			expect(frame(instance, gl, main, [0, 1, 3], now + 410)).toEqual([1, 0, 0]);
+		}
 	});
 
 	it('does not depend on the last pass of a camera: a pass whose program cannot show it does not end it', async () => {

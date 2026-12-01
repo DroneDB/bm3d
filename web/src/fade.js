@@ -22,6 +22,9 @@ const ALWAYS = -Infinity;
 // A view whose frames stop in the middle of a fade (its camera is not used any more, the object is hidden) counts as
 // fading until this long (ms) after the fade would have been over
 const ABANDONED_AFTER = 1000;
+// A node that started to appear more often than this and never ended is drawn as without a fade: something
+// (several views drawn as if they were one, see FadeViews) starts it again in each frame
+const MAX_STARTS = 30;
 
 /**
  * The 8 x 8 Bayer matrix at pixel (`x`, `y`), the integers 0 .. 63, from the recursive definition
@@ -60,8 +63,10 @@ export function parentTable(nodeCount, firstPatch, patches, sink) {
  * selected, or is dropped and loaded again (its `generation` changes), starts again when it is selected.
  */
 export class FadeValues {
-	constructor(nodeCount) {
+	/** `starts` counts, for each node, how often it started to appear since it last ended: the views of an object share it. */
+	constructor(nodeCount, starts = new Uint8ClampedArray(nodeCount)) {
 		this.nodeCount = nodeCount;
+		this.starts = starts;
 		this.values = new Float64Array(nodeCount);
 		this.since = new Float64Array(nodeCount).fill(NOT_SELECTED); // the time the node was selected
 		this.generation = new Uint32Array(nodeCount);
@@ -87,7 +92,7 @@ export class FadeValues {
 	 * before its children in the file (section 11 of the format), so one pass finds every value.
 	 */
 	update(mesh, selected, now, fade) {
-		const { values, since, generation } = this;
+		const { values, since, generation, starts } = this;
 		const { first, list } = mesh.parents;
 		let fading = false;
 		this.until = -Infinity;
@@ -99,8 +104,15 @@ export class FadeValues {
 			if (since[n] === NOT_SELECTED || generation[n] !== mesh.generation[n]) {
 				since[n] = now;
 				generation[n] = mesh.generation[n];
+				starts[n]++;
 			}
-			let value = n < mesh.rootCount ? 1 : Math.min(1, Math.max(0, (now - since[n]) / fade));
+			if (now - since[n] >= fade && since[n] !== ALWAYS) {
+				// It stays whole until it is not selected, also when the fade is made longer
+				since[n] = ALWAYS;
+				starts[n] = 0;
+			}
+			const whole = n < mesh.rootCount || starts[n] > MAX_STARTS;
+			let value = whole ? 1 : Math.min(1, Math.max(0, (now - since[n]) / fade));
 			// A parent that is not selected draws nothing: the nodes above it draw its patches, whole
 			for (let k = first[n]; k < first[n + 1]; k++) {
 				const parent = list[k];
@@ -118,15 +130,20 @@ export class FadeValues {
 
 /**
  * The fades of the views of one object: each camera that draws it (an inset, the two halves of a split view, the eyes of
- * a headset, which three.js draws with a camera each) selects nodes of its own, so each has its own values. A camera that
- * draws the object for the first time starts from what the last one drew: a host that makes a new camera for each
- * frame has one fade.
+ * a headset, which three.js draws with a camera each) selects nodes of its own, so each has its own values. A view is
+ * its camera object. A camera that draws the object for the first time starts from what the last one drew, so a host
+ * with one view that makes a new camera for each frame has one fade. With several views that are not told from each other (new
+ * cameras for each frame beside others, or one camera that is moved between two renders) each starts the nodes of the
+ * others again in each frame: such nodes are drawn without a fade after MAX_STARTS.
  */
 export class FadeViews {
 	constructor() {
-		this.views = new WeakMap(); // camera -> { values, selected, shown }
+		this.views = new WeakMap(); // camera -> { values, selected, shown, end }
 		this.latest = null; // the view of the last frame
-		this.unfinished = new Set(); // the views whose last frame shows a fade that is not over
+		this.starts = null; // see FadeValues
+		// The ends ({ until }, the time) of the views whose last frame shows a fade that is not over: not the views, so
+		// that a camera that is gone does not keep its values
+		this.unfinished = new Set();
 	}
 
 	/**
@@ -136,19 +153,20 @@ export class FadeViews {
 	 * of the view shows (a camera may draw several passes) is not a fade that goes on.
 	 */
 	update(camera, mesh, selected, now, fade, shown) {
-		const view = this.views.get(camera) || { values: null, selected: null, shown: false };
+		const view = this.views.get(camera) || { values: null, selected: null, shown: false, end: { until: 0 } };
 		this.views.set(camera, view);
-		for (const other of this.unfinished) if (isAbandoned(other, now)) this.unfinished.delete(other);
+		for (const end of this.unfinished) if (isAbandoned(end, now)) this.unfinished.delete(end);
 		const previous = view.values || view.selected ? view : this.latest;
 		this.latest = view;
 		if (!(fade > 0)) {
 			view.values = null;
 			view.selected = selected;
-			this.unfinished.delete(view);
+			this.unfinished.delete(view.end);
 			return null;
 		}
 		if (!view.values) {
-			const values = new FadeValues(mesh.nodeCount);
+			if (!this.starts) this.starts = new Uint8ClampedArray(mesh.nodeCount);
+			const values = new FadeValues(mesh.nodeCount, this.starts);
 			if (previous && previous.values) values.startAs(previous.values);
 			else if (previous) values.startWith(mesh, previous.selected);
 			view.values = values;
@@ -156,18 +174,19 @@ export class FadeViews {
 		}
 		const going = view.values.update(mesh, selected, now, fade);
 		view.shown = going && (view.shown || shown);
-		if (view.shown) this.unfinished.add(view);
-		else this.unfinished.delete(view);
+		view.end.until = view.values.until;
+		if (view.shown) this.unfinished.add(view.end);
+		else this.unfinished.delete(view.end);
 		return view.values.values;
 	}
 
 	/** Whether a view shows a fade that is not over, at time `now`. */
 	isFading(now) {
-		for (const view of this.unfinished) if (!isAbandoned(view, now)) return true;
+		for (const end of this.unfinished) if (!isAbandoned(end, now)) return true;
 		return false;
 	}
 }
 
-function isAbandoned(view, now) {
-	return now > view.values.until + ABANDONED_AFTER;
+function isAbandoned(end, now) {
+	return now > end.until + ABANDONED_AFTER;
 }

@@ -64,9 +64,21 @@ const KEY_MARK = '|bm3d-fade';
 const added = new WeakSet(); // the functions the viewer put on materials: onBeforeCompile and customProgramCacheKey
 const compiled = new WeakMap(); // material -> the onBeforeCompile and the customProgramCacheKey it was hooked with
 
+/**
+ * Whether what the viewer sets as `object[name]` is there afterwards. A property with a getter may give another value (or
+ * has no setter), a constant or a frozen object does not take it.
+ */
+function canSet(object, name) {
+	for (let holder = object; holder; holder = Object.getPrototypeOf(holder)) {
+		const property = Object.getOwnPropertyDescriptor(holder, name);
+		if (property) return property.writable === true && (holder === object || Object.isExtensible(object));
+	}
+	return Object.isExtensible(object);
+}
+
 /** Whether the viewer can add the fade to `material`: it is one of three.js's own, with a shader it can change. */
 export function canFade(material) {
-	return Boolean(material) && material.isMaterial === true && !material.isShaderMaterial && typeof material.onBeforeCompile === 'function';
+	return Boolean(material) && material.isMaterial === true && !material.isShaderMaterial && typeof material.onBeforeCompile === 'function' && ['onBeforeCompile', 'customProgramCacheKey', 'version'].every((name) => canSet(material, name));
 }
 
 /**

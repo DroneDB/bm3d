@@ -85,6 +85,33 @@ describe('hooking a material', () => {
 		expect(canFade(new MeshDepthMaterial())).toBe(true);
 	});
 
+	it('is not done for a material that cannot be changed, which draws as without a fade', () => {
+		const callback = () => {};
+		const frozen = Object.freeze(new MeshStandardMaterial());
+		const sealed = Object.seal(new MeshStandardMaterial());
+		const getter = Object.defineProperty(new MeshStandardMaterial(), 'onBeforeCompile', { get: () => callback });
+		const constant = Object.defineProperty(new MeshStandardMaterial(), 'onBeforeCompile', { value: callback });
+		// one that makes a new function of what it is given, and would never be hooked
+		const wrapping = Object.defineProperty(new MeshStandardMaterial(), 'onBeforeCompile', { get: () => () => {}, set() {} });
+		const key = Object.defineProperty(new MeshStandardMaterial(), 'customProgramCacheKey', { get: () => () => 'mine' });
+		for (const [name, material] of Object.entries({ frozen, sealed, getter, constant, wrapping, key })) {
+			expect(canFade(material), name).toBe(false);
+			const { version } = material;
+			expect(() => [1, 2].forEach(() => hookMaterial(material)), name).not.toThrow();
+			expect(material.version, name).toBe(version);
+		}
+		// a class of the caller with a method of its own is as any other
+		class Own extends MeshStandardMaterial {
+			onBeforeCompile() {}
+			customProgramCacheKey() {
+				return 'own';
+			}
+		}
+		const own = new Own();
+		hookMaterial(own);
+		expect(own.customProgramCacheKey()).toBe('own|bm3d-fade');
+	});
+
 	it('makes the material compile again once, however often it is hooked', () => {
 		const material = new MeshStandardMaterial();
 		const version = material.version;
