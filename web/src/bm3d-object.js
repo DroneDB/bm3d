@@ -66,16 +66,17 @@ function addAttributes(geometry, mesh, colorAlpha) {
 /**
  * Draw hook of three, before it chooses the shader program of the frame: the material the object
  * made gets the alpha test once a texture with a cutout has arrived, so the nodes that bring it are
- * drawn with it from their first frame; and, for a model that fades, the material that is on the object
- * now (the application may change it at any time) gets the code of the fade. Three.js compiles the
- * program after this hook, so the code is there for the frame.
+ * drawn with it from their first frame; and, for a model that fades, the material of the frame (the one that is
+ * on the object now, which the application may change at any time, or the overrideMaterial of the scene, for a
+ * pass that draws depths or normals) gets the code of the fade. Three.js compiles the program after this hook, so
+ * the code is there for the frame.
  */
-function beforeRender() {
+function beforeRender(renderer, scene, camera, geometry, material) {
 	const { instance } = this.geometry;
 	if (this.autoMaterial && instance && instance.isReady && instance.mesh.hasCutout && this.material.alphaTest !== CUTOUT_ALPHA_TEST) {
 		this.material.alphaTest = CUTOUT_ALPHA_TEST;
 	}
-	if (instance && instance.fade > 0) [].concat(this.material).forEach(hookMaterial);
+	if (instance && instance.fade > 0) hookMaterial(material);
 }
 
 /** Draw hook of three: runs after three drew the placeholder, with its shader program still in use. */
@@ -100,7 +101,7 @@ function afterRender(renderer, scene, camera, geometry) {
 	instance.fadeUniforms = instance.fade > 0 ? fadeUniformLocations(gl, program) : null;
 
 	instance.context.frame = renderer.info.render.frame;
-	instance.render();
+	instance.render(camera);
 	instance.context.updateCache();
 }
 
@@ -115,7 +116,7 @@ function fadeOption(value) {
  *   new Bm3dObject(url, onLoad, onUpdate, renderer, material, options)
  *
  * `onLoad(object)` is called when the model has been opened (its index read), `onUpdate()` when a
- * node has arrived (render again). `material` is optional: without one, a white Lambert (or basic,
+ * node has arrived or can be asked for, and during a fade (render again). `material` is optional: without one, a white Lambert (or basic,
  * for a model without normals) material is made that shows the vertex colours and the textures, on
  * both sides of the triangles, and cuts out the texels the textures cut out (see `hasCutout`).
  * `options`: decoderPath, cache, fetch, requestInit, onError, fade (see the README).
@@ -172,7 +173,7 @@ export class Bm3dObject extends Mesh {
 		if (instance) instance.fade = fadeOption(value);
 	}
 
-	/** Whether the last frame was drawn with a fade that is not over: `onUpdate` is called for each frame meanwhile. */
+	/** Whether the last frame of a camera was drawn with a fade that is not over: `onUpdate` is called for each frame meanwhile. */
 	get fading() {
 		const { instance } = this.geometry;
 		return Boolean(instance && instance.fading);

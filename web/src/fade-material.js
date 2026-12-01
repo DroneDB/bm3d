@@ -43,18 +43,26 @@ const DISCARD = `if ( ${FADE} < 1.0 || ${FADE_CHILD} > 0.0 ) {
 	if ( bm3dThreshold >= ${FADE} || bm3dThreshold < ${FADE_CHILD} ) discard;
 }`;
 
-/** Adds the code of the fade to the shader that three.js is about to compile (`shader` of onBeforeCompile). */
+/**
+ * Adds the code of the fade to the shader that three.js is about to compile (`shader` of onBeforeCompile). Each part
+ * that is there already is left: a callback of the caller may call one of the viewer, or be a copy of one.
+ */
 export function addFade(shader) {
 	if (!MAIN.test(shader.fragmentShader)) return;
 	let code = shader.fragmentShader;
-	if (code.includes(DITHERING)) code = code.replace(DITHERING, () => `${DITHERING}\n${DISCARD}`);
-	else code = code.replace(MAIN, (main) => `${main}\n${DISCARD}`);
-	shader.fragmentShader = code.replace(MAIN, (main) => `${DECLARATIONS}${main}`);
+	if (!code.includes(DISCARD)) {
+		if (code.includes(DITHERING)) code = code.replace(DITHERING, () => `${DITHERING}\n${DISCARD}`);
+		else code = code.replace(MAIN, (main) => `${main}\n${DISCARD}`);
+	}
+	if (!code.includes(DECLARATIONS)) code = code.replace(MAIN, (main) => `${DECLARATIONS}${main}`);
+	shader.fragmentShader = code;
 	shader.uniforms[FADE] = { value: 1 };
 	shader.uniforms[FADE_CHILD] = { value: 0 };
 }
 
-const hooks = new WeakMap(); // material -> the onBeforeCompile the viewer put on it
+const KEY_MARK = '|bm3d-fade';
+const added = new WeakSet(); // the functions the viewer put on materials: onBeforeCompile and customProgramCacheKey
+const compiled = new WeakMap(); // material -> the onBeforeCompile and the customProgramCacheKey it was hooked with
 
 /** Whether the viewer can add the fade to `material`: it is one of three.js's own, with a shader it can change. */
 export function canFade(material) {
@@ -62,30 +70,47 @@ export function canFade(material) {
 }
 
 /**
- * Makes `material` draw with the fade code: its onBeforeCompile calls the caller's and then adds the code,
- * and the key that tells three.js which programs are the same is the caller's with a mark added (three.js
- * takes the source of onBeforeCompile for it, which would be the same for every material the viewer hooks).
- * Done once for a material (and again if the caller replaced onBeforeCompile afterwards): the material is
- * compiled again then, and not otherwise.
+ * The onBeforeCompile that calls `caller`, the one of the material, and then adds the code of the fade. Three.js makes
+ * the key that tells which programs are the same from the source text of onBeforeCompile, which would be
+ * the same text for every material the viewer hooks: its text is the caller's with a mark added. So the key is right also where
+ * the caller gives the function to another material.
+ */
+function withFade(caller) {
+	const compile = function (shader, renderer) {
+		caller.call(this, shader, renderer);
+		addFade(shader);
+	};
+	compile.toString = () => caller.toString() + KEY_MARK;
+	added.add(compile);
+	return compile;
+}
+
+/** The program key of a caller that makes its own (`caller`), with the mark while the code of the fade is on the material. */
+function markedKey(caller) {
+	const key = function () {
+		return caller.call(this) + (added.has(this.onBeforeCompile) ? KEY_MARK : '');
+	};
+	added.add(key);
+	return key;
+}
+
+/**
+ * Makes `material` draw with the code of the fade: its onBeforeCompile calls the caller's and then adds the code,
+ * and its program key is the caller's with a mark. Done once for a material, and again when the caller has replaced one of the
+ * two functions (by a new one, one that calls the viewer's, or the one of another material): the
+ * material is compiled again then, and not otherwise.
  */
 export function hookMaterial(material) {
 	if (!canFade(material)) return;
-	const hook = hooks.get(material);
-	if (hook && hook === material.onBeforeCompile) return;
+	if (!added.has(material.onBeforeCompile)) material.onBeforeCompile = withFade(material.onBeforeCompile);
+	const key = material.customProgramCacheKey;
+	// The key of three.js itself is the text of onBeforeCompile
+	if (key !== Material.prototype.customProgramCacheKey && !added.has(key)) material.customProgramCacheKey = markedKey(key);
 
-	const callerCompile = material.onBeforeCompile;
-	const callerKey = material.customProgramCacheKey;
-	const defaultKey = callerKey === Material.prototype.customProgramCacheKey;
-	const callerCode = callerCompile.toString();
-	const compile = function (shader, renderer) {
-		callerCompile.call(this, shader, renderer);
-		addFade(shader);
-	};
-	material.onBeforeCompile = compile;
-	material.customProgramCacheKey = function () {
-		return `${defaultKey ? callerCode : callerKey.call(this)}|bm3d-fade`;
-	};
-	hooks.set(material, compile);
+	const { onBeforeCompile, customProgramCacheKey } = material;
+	const last = compiled.get(material);
+	if (last && last.onBeforeCompile === onBeforeCompile && last.customProgramCacheKey === customProgramCacheKey) return;
+	compiled.set(material, { onBeforeCompile, customProgramCacheKey });
 	material.needsUpdate = true;
 }
 

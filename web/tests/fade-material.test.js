@@ -168,6 +168,107 @@ describe('hooking a material', () => {
 	});
 });
 
+describe('a material whose callbacks the caller changes after it was hooked', () => {
+	const occurrences = (text, part) => text.split(part).length - 1;
+	/** Compiles `material` as three.js does, and checks that the code of the fade is there, once. */
+	function compile(material, name = 'standard') {
+		const shader = shaderOf(name);
+		material.onBeforeCompile(shader, {});
+		for (const part of ['uniform float bm3dFade;', 'uniform float bm3dFadeChild;', 'float bm3dBayer( vec2 pixel ) {', 'float bm3dThreshold =']) expect(occurrences(shader.fragmentShader, part), part).toBe(1);
+		expect(Object.keys(shader.uniforms)).toEqual(['bm3dFade', 'bm3dFadeChild']);
+		return shader.fragmentShader;
+	}
+	const tint = (text) => new Function('shader', `shader.fragmentShader += '// ${text}';`);
+	function hooked(callback, key) {
+		const material = new MeshStandardMaterial();
+		if (callback) material.onBeforeCompile = callback;
+		if (key) material.customProgramCacheKey = key;
+		hookMaterial(material);
+		return material;
+	}
+	const keys = (...materials) => materials.map((m) => m.customProgramCacheKey());
+
+	it('has the code of the fade once when the caller chains its callback', () => {
+		const material = hooked(tint('first'));
+		const version = material.version;
+		const [before] = keys(material);
+		for (const text of ['second', 'third']) {
+			const previous = material.onBeforeCompile;
+			material.onBeforeCompile = (shader, renderer) => {
+				previous(shader, renderer);
+				tint(text)(shader);
+			};
+			hookMaterial(material);
+			hookMaterial(material);
+		}
+		expect(material.version).toBe(version + 2);
+		const code = compile(material);
+		for (const text of ['first', 'second', 'third']) expect(occurrences(code, `// ${text}`)).toBe(1);
+		expect(keys(material)[0]).not.toBe(before);
+		expect(keys(material)[0]).toContain('bm3d-fade');
+	});
+
+	it('has the code of the fade, and the key of its own callback, when the caller copies it to a clone', () => {
+		const sources = [hooked(tint('red')), hooked(tint('green')), hooked()];
+		const clones = sources.map((source) => {
+			const clone = source.clone();
+			clone.onBeforeCompile = source.onBeforeCompile;
+			return clone;
+		});
+		// before the viewer draws with them, as when another object is drawn first
+		expect(keys(...clones)).toEqual(keys(...sources));
+		expect(new Set([...keys(...clones), ...keys(new MeshStandardMaterial())]).size).toBe(4);
+		const versions = clones.map((clone) => clone.version);
+		clones.forEach(hookMaterial);
+		clones.forEach(hookMaterial);
+		expect(clones.map((clone) => clone.version)).toEqual(versions.map((version) => version + 1));
+		expect(keys(...clones)).toEqual(keys(...sources)); // they are the same programs
+		expect(new Set(keys(...clones)).size).toBe(3);
+		expect(occurrences(compile(clones[0]), '// red')).toBe(1);
+
+		// the key of the caller is copied too
+		let variant = 'a';
+		const keyed = hooked(tint('red'), () => `mine-${variant}`);
+		const clone = keyed.clone();
+		clone.onBeforeCompile = keyed.onBeforeCompile;
+		clone.customProgramCacheKey = keyed.customProgramCacheKey;
+		hookMaterial(clone);
+		variant = 'b';
+		expect(keys(clone, keyed)).toEqual(['mine-b|bm3d-fade', 'mine-b|bm3d-fade']);
+	});
+
+	it('has the key of the new callback when the caller replaces it, on two materials', () => {
+		const materials = [hooked(), hooked()];
+		materials[0].onBeforeCompile = tint('red');
+		materials[1].onBeforeCompile = tint('green');
+		// before the viewer draws with them again, their programs are not those with the fade
+		expect(new Set([...keys(...materials), ...keys(hooked())]).size).toBe(3);
+		const unhooked = keys(...materials);
+		materials.forEach(hookMaterial);
+		expect(new Set([...keys(...materials), ...unhooked, ...keys(hooked())]).size).toBe(5);
+		expect(occurrences(compile(materials[0]), '// red')).toBe(1);
+		expect(occurrences(compile(materials[1]), '// green')).toBe(1);
+		// and as two materials that had those callbacks from the start
+		expect(keys(...materials)).toEqual(keys(hooked(tint('red')), hooked(tint('green'))));
+	});
+
+	it('has the key of the caller with the mark when the caller sets or replaces it, and is compiled again', () => {
+		const material = hooked();
+		const version = material.version;
+		material.customProgramCacheKey = () => 'one';
+		hookMaterial(material);
+		expect(keys(material)).toEqual(['one|bm3d-fade']);
+		material.customProgramCacheKey = () => 'two';
+		hookMaterial(material);
+		hookMaterial(material);
+		expect(keys(material)).toEqual(['two|bm3d-fade']);
+		expect(material.version).toBe(version + 2);
+		// a callback without the code of the fade is not the program with it
+		material.onBeforeCompile = tint('red');
+		expect(keys(material)).toEqual(['two']);
+	});
+});
+
 describe('the locations of the uniforms', () => {
 	it('are found once for a program, and are none for a program that lacks one of the uniforms', () => {
 		const lookups = [];
@@ -201,6 +302,9 @@ afterEach(async () => {
 	await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
+/** The hook of three.js before it draws the object with `material`: its own, or the overrideMaterial of the scene. */
+const beforeRender = (object, material = object.material) => object.onBeforeRender(null, null, null, object.geometry, material, null);
+
 describe('the fade option of a Bm3dObject', () => {
 	it('is 0 by default, and takes a number of ms; anything else is no fade', async () => {
 		expect((await loadObject({})).object.fade).toBe(0);
@@ -218,29 +322,49 @@ describe('the fade option of a Bm3dObject', () => {
 
 	it('puts the code of the fade on the material in use when a frame is drawn, also when the application changes it later', async () => {
 		const { object } = await loadObject({ fade: 300 });
-		object.onBeforeRender();
+		beforeRender(object);
 		const first = object.material;
 		expect(first.customProgramCacheKey()).toContain('bm3d-fade');
 		// the Hub makes its own material after the constructor, in onLoad
 		const replaced = new MeshStandardMaterial();
 		object.material = replaced;
-		object.onBeforeRender();
+		beforeRender(object);
 		expect(replaced.customProgramCacheKey()).toContain('bm3d-fade');
 		const version = replaced.version;
-		for (let i = 0; i < 10; i++) object.onBeforeRender(); // frames: no new compile
+		for (let i = 0; i < 10; i++) beforeRender(object); // frames: no new compile
 		expect(replaced.version).toBe(version);
+	});
+
+	it('puts the code of the fade on the overrideMaterial of a pass, and only when there is a fade', async () => {
+		const depth = new MeshDepthMaterial();
+		const { object } = await loadObject({ fade: 300 });
+		beforeRender(object, depth);
+		expect(depth.customProgramCacheKey()).toContain('bm3d-fade');
+		const shader = shaderOf('depth');
+		depth.onBeforeCompile(shader, {});
+		expect(shader.fragmentShader).toContain('uniform float bm3dFade;');
+		expect(object.material.customProgramCacheKey()).not.toContain('bm3d-fade'); // not drawn with yet
+
+		const plain = new MeshNormalMaterial();
+		const { object: still } = await loadObject({});
+		beforeRender(still, plain);
+		expect(plain.customProgramCacheKey()).not.toContain('bm3d-fade');
+
+		const own = new ShaderMaterial();
+		beforeRender(object, own);
+		expect(own.onBeforeCompile).toBe(ShaderMaterial.prototype.onBeforeCompile);
 	});
 
 	it('does not touch any material when there is no fade, and leaves a ShaderMaterial as it is', async () => {
 		const plain = await loadObject({});
 		const key = plain.object.material.customProgramCacheKey();
-		plain.object.onBeforeRender();
+		beforeRender(plain.object);
 		expect(plain.object.material.customProgramCacheKey()).toBe(key);
 
 		const shader = new ShaderMaterial();
 		const { object } = await loadObject({ fade: 300 }, shader);
 		const version = shader.version;
-		object.onBeforeRender();
+		beforeRender(object);
 		expect(shader.version).toBe(version);
 		expect(shader.onBeforeCompile).toBe(ShaderMaterial.prototype.onBeforeCompile);
 	});

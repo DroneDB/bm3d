@@ -279,11 +279,11 @@ describe('Bm3dObject', () => {
 
 	it('tests the alpha of its material once a texture with a cutout has arrived', async () => {
 		const { object } = await loadObject(model({ textures: true }));
-		object.onBeforeRender();
+		object.onBeforeRender(null, null, null, object.geometry, object.material, null);
 		expect(object.hasCutout).toBe(false);
 		expect(object.material.alphaTest).toBe(0);
 		object.geometry.instance.mesh.hasCutout = true;
-		object.onBeforeRender();
+		object.onBeforeRender(null, null, null, object.geometry, object.material, null);
 		expect(object.hasCutout).toBe(true);
 		expect(object.material.alphaTest).toBe(CUTOUT_ALPHA_TEST);
 	});
@@ -292,7 +292,7 @@ describe('Bm3dObject', () => {
 		const given = { isMaterial: true, alphaTest: 0 };
 		const { object } = await loadObject(model({ textures: true }), given);
 		object.geometry.instance.mesh.hasCutout = true;
-		object.onBeforeRender();
+		object.onBeforeRender(null, null, null, object.geometry, object.material, null);
 		expect(object.hasCutout).toBe(true);
 		expect(given.alphaTest).toBe(0);
 	});
