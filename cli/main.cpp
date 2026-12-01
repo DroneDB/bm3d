@@ -57,6 +57,10 @@
 #include <windows.h>
 #endif
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #include "bm3d/bm3d.h"
 #include "json_object.h"
 
@@ -362,6 +366,13 @@ int wmain(int argc, wchar_t* argv[]) {
 #else
 
 int main(int argc, char* argv[]) {
+#ifdef __GLIBC__
+    // A block of this size or more is a mapping of its own, which goes back to the system when it is let go
+    // of. glibc raises that size as such blocks are freed, and then keeps them in an arena for each thread,
+    // where the tiles of the texture cache (4 MB each, made by any thread and let go of by any other) left so
+    // many holes that a build took 8 GB for 5 GB of them.
+    mallopt(M_MMAP_THRESHOLD, 4 << 20);
+#endif
     return run(std::vector<std::string>(argv + 1, argv + argc));
 }
 
