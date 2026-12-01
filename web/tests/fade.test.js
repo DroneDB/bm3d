@@ -230,14 +230,13 @@ describe('the pixels each node draws', () => {
 		parents.forEach((list, child) => list.forEach((parent) => children[parent].push(child)));
 		const firstPatch = [0];
 		const patches = [];
-		children.forEach((list, node) => {
+		children.forEach((list) => {
 			if (list.length === 0) patches.push(count, 1, 0); // the sink
 			list.forEach((child) => patches.push(child, 1, 0));
 			firstPatch.push(patches.length / 3);
 		});
 		const sink = count;
 		firstPatch.push(patches.length / 3);
-		patches.splice(0, 0);
 		const table = { nodeCount: count + 1, sink, rootCount: 1, firstPatch: Uint32Array.from(firstPatch), patches: Uint32Array.from(patches) };
 		// a selection closed upward: a node is selected only if all its parents are
 		const selected = new Uint8Array(count + 1);
