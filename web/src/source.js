@@ -5,6 +5,7 @@
 // `read` returns an ArrayBuffer with exactly the bytes `start` .. `end - 1` of the file, or throws.
 // `size` is the size of the file in bytes (docs/FORMAT.md section 2); `etag` is the entity tag of
 // the file, or null when the server does not give one (or does not let the page read it).
+// A source may also have `readParts(start, end, parts, options)` (see readParts below).
 
 import { Bm3dError, ErrorCode } from './format.js';
 
@@ -21,6 +22,18 @@ export function bufferSource(data) {
 			return bytes.slice(start, end).buffer;
 		},
 	};
+}
+
+/**
+ * Reads the bytes `start` .. `end - 1` of `source` once and returns the `parts` of them that a caller
+ * wants, as one ArrayBuffer of its own for each part (`[from, to]`, inside the range). A source that
+ * can answer the parts without the whole range (the cache: see cachedSource) has `readParts` of its
+ * own, which this calls instead.
+ */
+export async function readParts(source, start, end, parts, options) {
+	if (source.readParts) return source.readParts(start, end, parts, options);
+	const whole = await source.read(start, end, options);
+	return parts.map(([from, to]) => whole.slice(from - start, to - start));
 }
 
 /** The total of a `Content-Range: bytes 0-127/739` header, or null when it is `*` or not there. */

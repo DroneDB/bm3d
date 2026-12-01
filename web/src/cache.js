@@ -75,19 +75,48 @@ export function fileKey(url, formatVersion, etag) {
  * A source that answers from `store` what it has and keeps what it reads, for a file whose
  * URL, version and ETag make `key`. A failure of the store (full disk, private browsing) is
  * ignored: the cache is an optimisation and the bytes come from the network.
+ *
+ * Each entry is one range that was asked for, under the key of its two ends: the node payloads and
+ * the textures are kept one by one whichever way they were read. A viewer that reads a node and its
+ * texture with one request (`readParts`) keeps the two parts, and a viewer that has them in the cache
+ * from a visit that read them one by one (or the other way round) finds them, so a model stored by
+ * any version of the viewer is served without a request.
  */
 export function cachedSource(source, store, url, key) {
 	store.evict(url, key).catch(() => {});
+	const entry = (start, end) => `${key}#${start}-${end}`;
+	const lookup = (start, end) => store.get(entry(start, end)).catch(() => undefined);
+	// A copy: the caller may hand `bytes` to a worker (which detaches it) before the store clones it
+	const remember = (start, end, bytes) => store.put(entry(start, end), url, key, bytes.slice(0)).catch(() => {});
+
+	const fetchRange = async (start, end, options) => {
+		const bytes = await source.read(start, end, options);
+		remember(start, end, bytes);
+		return bytes;
+	};
+
 	return {
 		...source,
 		async read(start, end, options) {
-			const entry = `${key}#${start}-${end}`;
-			const hit = await store.get(entry).catch(() => undefined);
-			if (hit) return hit;
-			const bytes = await source.read(start, end, options);
-			// A copy: the caller may hand `bytes` to a worker (which detaches it) before the store clones it
-			store.put(entry, url, key, bytes.slice(0)).catch(() => {});
-			return bytes;
+			return (await lookup(start, end)) || fetchRange(start, end, options);
+		},
+		/**
+		 * The parts of the range `start` .. `end - 1`: from the store where it has them; a part it lacks
+		 * is read from the network, with one request for the whole range when it has none of them.
+		 */
+		async readParts(start, end, parts, options) {
+			const found = await Promise.all(parts.map(([from, to]) => lookup(from, to)));
+			if (found.every(Boolean)) return found;
+			const absent = parts.filter((_, i) => !found[i]);
+			if (absent.length === parts.length) {
+				const whole = await source.read(start, end, options);
+				return parts.map(([from, to]) => {
+					const bytes = whole.slice(from - start, to - start);
+					remember(from, to, bytes);
+					return bytes;
+				});
+			}
+			return Promise.all(parts.map(([from, to], i) => found[i] || fetchRange(from, to, options)));
 		},
 	};
 }

@@ -48,6 +48,10 @@ export async function startServer(resolve, options = {}) {
 		url: `http://127.0.0.1:${server.address().port}`,
 		requests,
 		options: settings,
-		close: () => new Promise((done) => server.close(done)),
+		close: () =>
+			new Promise((done) => {
+				server.close(done);
+				server.closeAllConnections(); // a request that was aborted is not waited for
+			}),
 	};
 }

@@ -13,6 +13,7 @@ import { Bm3dError, checkTexture, ErrorCode, textureHasAlpha } from './format.js
 import { getDecoder } from './decoder-client.js';
 import { decodeImage, uploadNode, uploadTexture } from './gl-upload.js';
 import { openModelFile } from './model-file.js';
+import { readParts } from './source.js';
 
 export const ABSENT = 0;
 export const READY = 1;
@@ -23,6 +24,8 @@ const RETRY_AFTER = 10000; // ms before a node whose requests kept failing is as
 // The GPU size of a texture is not known before it is decoded. The cache budget counts this many
 // times the size of its file.
 const TEXTURE_SIZE_FACTOR = 10;
+
+const alignTo8 = (n) => Math.ceil(n / 8) * 8;
 
 export class Bm3dMesh {
 	/** `options`: decoderPath, cache, fetch, requestInit (see Bm3dObject), onError(error, nodeId). */
@@ -96,17 +99,17 @@ export class Bm3dMesh {
 
 	/** Starts loading node `id` for `context`; `instance.onUpdate` is called when it is there. */
 	request(context, id, instance) {
-		const load = { controller: new AbortController(), waiting: 0, retries: 0, instance };
+		const load = { controller: new AbortController(), waiting: 0, retries: 0, failure: null, instance };
 		this.loads[id] = load;
 		this.status[id] = LOADING;
 		context.pending++;
 		context.cacheSize += this.nsize[id];
 
+		// The geometry first: when the texture follows the payload in the file, its request is the one that
+		// fetches both, and the texture part finds it under way
+		if (this.hasUvs) this.texref[this.textureOf(id)]++;
 		this.start(context, id, load, (signal) => this.loadGeometry(context, id, load, signal));
-		if (this.hasUvs) {
-			this.texref[this.textureOf(id)]++;
-			this.start(context, id, load, () => this.ensureTexture(context, this.textureOf(id)));
-		}
+		if (this.hasUvs) this.start(context, id, load, () => this.ensureTexture(context, this.textureOf(id)));
 	}
 
 	/** One part of a node (its geometry, its texture): run `task`, again if the request failed. */
@@ -133,8 +136,11 @@ export class Bm3dMesh {
 	partFailed(context, id, load, error, again) {
 		if (this.loads[id] !== load) return;
 		const dataError = error instanceof Bm3dError && (error.code === ErrorCode.CORRUPT_NODE || error.code === ErrorCode.CORRUPT_TEXTURE);
-		if (!dataError && load.retries < MAX_RETRIES) {
-			load.retries++;
+		// The two parts of a node that one request fetched fail with the same error: that is one failure
+		const sameFailure = error === load.failure;
+		if (!dataError && (sameFailure || load.retries < MAX_RETRIES)) {
+			if (!sameFailure) load.retries++;
+			load.failure = error;
 			again();
 			return;
 		}
@@ -150,8 +156,7 @@ export class Bm3dMesh {
 	}
 
 	async loadGeometry(context, id, load, signal) {
-		const start = this.index.nodes.payloadOffset[id];
-		const bytes = await this.source.read(start, start + this.index.nodes.payloadLength[id], { signal });
+		const bytes = await this.readPayload(context, id, signal);
 		if (this.loads[id] !== load) return;
 		const model = await this.decoder.decode(bytes, {
 			vertexCount: this.vertexCounts[id],
@@ -167,20 +172,81 @@ export class Bm3dMesh {
 		if (id === 0) this.root = { positions: model.position, indices: model.index };
 	}
 
+	/** The range of the file that holds the payload of node `id`. */
+	payloadRange(id) {
+		const start = this.index.nodes.payloadOffset[id];
+		return [start, start + this.index.nodes.payloadLength[id]];
+	}
+
+	/** The range of the file that holds texture `tex`. */
+	textureRange(tex) {
+		const start = this.index.textures.offset[tex];
+		return [start, start + this.index.textures.length[tex]];
+	}
+
+	/**
+	 * Whether the payload of node `id` and its texture can be read with one request: the texture starts
+	 * where the padding after the payload ends (files of bm3d 1.4.0 and later; an older file has all the
+	 * textures after all the payloads, and a texture that several nodes use follows only the first), and
+	 * nothing is loading or has loaded it, so that the request is not for bytes that are already here.
+	 */
+	canReadWithTexture(id) {
+		if (!this.hasUvs) return false;
+		const tex = this.textureOf(id);
+		if (this.texids[tex] || this.textureLoads.has(tex)) return false;
+		return this.textureRange(tex)[0] === alignTo8(this.payloadRange(id)[1]);
+	}
+
+	/** The bytes of the payload of node `id`: from the request that also fetches its texture, or from one of their own. */
+	readPayload(context, id, signal) {
+		if (this.canReadWithTexture(id)) return this.startTextureLoad(context, this.textureOf(id), id).payload;
+		const [start, end] = this.payloadRange(id);
+		return this.source.read(start, end, { signal });
+	}
+
 	/** Resolves when texture `tex` is on the GPU; several nodes that share it wait for one request. */
 	ensureTexture(context, tex) {
 		if (this.texids[tex]) return Promise.resolve();
-		let loading = this.textureLoads.get(tex);
-		if (!loading) {
-			loading = this.loadTexture(context, tex).finally(() => this.textureLoads.delete(tex));
-			this.textureLoads.set(tex, loading);
-		}
-		return loading;
+		return (this.textureLoads.get(tex) || this.startTextureLoad(context, tex)).promise;
 	}
 
-	async loadTexture(context, tex) {
-		const start = this.index.textures.offset[tex];
-		const bytes = new Uint8Array(await this.source.read(start, start + this.index.textures.length[tex]));
+	/**
+	 * Starts loading texture `tex`: `{ controller, promise, payload }`, kept in textureLoads until it
+	 * ends. Given the node `id` whose payload comes just before it (canReadWithTexture), one request reads
+	 * both and `payload` resolves to the bytes of the payload. The request belongs to the texture: it is
+	 * stopped when no node wants the texture any more (see release), not when the node that started it goes.
+	 */
+	startTextureLoad(context, tex, id = -1) {
+		const load = { controller: new AbortController(), promise: null, payload: null };
+		const { signal } = load.controller;
+		const [start, end] = this.textureRange(tex);
+		// A request that fails ends the load before anything that waits for it is told, so that the part that
+		// tries again finds no load under way
+		const forget = () => {
+			if (this.textureLoads.get(tex) === load) this.textureLoads.delete(tex);
+		};
+		const failing = (read) =>
+			read.catch((error) => {
+				forget();
+				throw error;
+			});
+		let bytes;
+		if (id < 0) {
+			bytes = failing(this.source.read(start, end, { signal }));
+		} else {
+			const payload = this.payloadRange(id);
+			const both = failing(readParts(this.source, payload[0], end, [payload, [start, end]], { signal }));
+			load.payload = both.then(([first]) => first);
+			bytes = both.then(([, second]) => second);
+		}
+		load.promise = this.loadTexture(context, tex, bytes).finally(forget);
+		load.promise.catch(() => {}); // the parts that wait for it report its failure
+		this.textureLoads.set(tex, load);
+		return load;
+	}
+
+	async loadTexture(context, tex, bytesPromise) {
+		const bytes = new Uint8Array(await bytesPromise);
 		checkTexture(bytes, tex);
 		let image;
 		try {
@@ -211,7 +277,14 @@ export class Bm3dMesh {
 
 		if (!this.hasUvs) return;
 		const tex = this.textureOf(id);
-		if (--this.texref[tex] === 0 && this.texids[tex]) {
+		if (--this.texref[tex] > 0) return;
+		const loading = this.textureLoads.get(tex);
+		if (loading) {
+			// No node waits for the texture: its request is of no use. A node that asks for it later starts another
+			loading.controller.abort();
+			this.textureLoads.delete(tex);
+		}
+		if (this.texids[tex]) {
 			gl.deleteTexture(this.texids[tex]);
 			this.texids[tex] = null;
 		}

@@ -14,7 +14,9 @@ import { ErrorCode } from '../src/format.js';
 import { ABSENT, Bm3dMesh, READY } from '../src/mesh.js';
 import { fakeGl } from './support/fake-gl.js';
 import { NodeWorker } from './support/node-worker.js';
+import { relayout } from './support/relayout.js';
 import { startServer } from './support/server.js';
+import { LAYOUT } from './support/writer.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url));
 
@@ -36,8 +38,10 @@ beforeAll(async () => {
 			return Promise.resolve();
 		}
 	};
+	const terrain = read('./fixtures/terrain.bm3d');
 	const files = {
-		'/terrain.bm3d': { data: read('./fixtures/terrain.bm3d') },
+		'/terrain.bm3d': { data: terrain },
+		'/terrain-interleaved.bm3d': { data: await relayout(terrain, LAYOUT.INTERLEAVED) },
 		'/cutout.bm3d': { data: read('./fixtures/cutout.bm3d') },
 		'/decoder/corto-worker.js': { data: read('../dist/corto-worker.js'), type: 'text/javascript' },
 		'/decoder/corto.wasm': { data: read('../dist/corto.wasm'), type: 'application/wasm' },
@@ -144,15 +148,16 @@ describe('a node that is requested', () => {
 		const calls = gl.calls.length;
 		armed = true;
 		mesh.request(context, 1, instance);
-		const textures = [...mesh.textureLoads.values()];
+		const textures = [...mesh.textureLoads.values()].map((load) => load.promise);
 		mesh.release(context, 1);
 		expect(mesh.status[1]).toBe(ABSENT);
 		expect(context.pending).toBe(0);
 		expect(context.cacheSize).toBe(0);
 		expect(mesh.texref[mesh.textureOf(1)]).toBe(0);
-		// the geometry is aborted; the texture is a request nobody waits for, which ends without being used
+		// both requests are aborted: nothing waits for the geometry, and nothing else wants the texture
 		const outcomes = await Promise.all(requests);
-		expect(outcomes.filter((outcome) => outcome.name === 'AbortError').length).toBe(1);
+		expect(outcomes.filter((outcome) => outcome.name === 'AbortError').length).toBe(2);
+		expect(mesh.textureLoads.size).toBe(0);
 		await Promise.allSettled(textures);
 		await new Promise((resolve) => setImmediate(resolve)); // the continuations of the aborted request have run
 		// nothing was created or uploaded (the release itself deleted the nothing there was)
@@ -238,6 +243,27 @@ describe('a node that is requested', () => {
 		expect(Number.isFinite(mesh.failedUntil[5])).toBe(true);
 		expect(context.pending).toBe(0);
 		expect(context.cacheSize).toBe(0);
+	});
+});
+
+describe('a file with each texture after its node, decoded by the real decoder', () => {
+	it('shows each node of the terrain as the same model as the old layout does, with one request each', async () => {
+		const old = await setup({ fixture: 'terrain' });
+		const now = await setup({ fixture: 'terrain-interleaved' });
+		const rangesOf = () => server.requests.filter((r) => r.range && r.range !== 'bytes=0-127').length;
+		server.requests.length = 0;
+		for (const id of [0, 3, 7]) {
+			for (const [{ context, mesh, instance, next }, requests] of [[old, 2], [now, 1]]) {
+				server.requests.length = 0;
+				const arrival = next();
+				mesh.request(context, id, instance);
+				await arrival;
+				expect(rangesOf(), `node ${id}`).toBe(requests);
+				expect(mesh.status[id]).toBe(READY);
+			}
+			const [a, b] = [old.gl, now.gl].map((gl) => gl.calls.filter((call) => call.name === 'bufferData').map((call) => call.args[1] instanceof Uint16Array ? Array.from(call.args[1]) : call.args[1]));
+			expect(b).toEqual(a);
+		}
 	});
 });
 

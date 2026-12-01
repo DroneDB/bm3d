@@ -7,8 +7,9 @@ import { cachedSource, fileKey } from '../src/cache.js';
 import { Bm3dError, ErrorCode, openBm3d } from '../src/format.js';
 import { loadMetadata } from '../src/metadata.js';
 import { openModelFile } from '../src/model-file.js';
-import { bufferSource, contentRangeTotal, openUrl } from '../src/source.js';
+import { bufferSource, contentRangeTotal, openUrl, readParts } from '../src/source.js';
 import { model } from './support/models.js';
+import { LAYOUT } from './support/writer.js';
 import { startServer } from './support/server.js';
 
 const servers = [];
@@ -231,6 +232,92 @@ describe('the cache', () => {
 		const server = await serve(bytes);
 		const { index } = await openModelFile(`${server.url}/model.bm3d`, {});
 		expect(index.nodeCount).toBe(6);
+	});
+});
+
+describe('reading the parts of a range', () => {
+	const bytes = model({ layout: LAYOUT.INTERLEAVED });
+	/** The payload of node 1 and its texture, which follows it, as ranges of the file. */
+	async function parts(url) {
+		const index = await openBm3d(await openUrl(url));
+		const payload = [index.nodes.payloadOffset[1], index.nodes.payloadOffset[1] + index.nodes.payloadLength[1]];
+		const texture = [index.textures.offset[1], index.textures.offset[1] + index.textures.length[1]];
+		return { payload, texture, range: [payload[0], texture[1]] };
+	}
+	const bytesOf = (buffers) => buffers.map((buffer) => Array.from(new Uint8Array(buffer)));
+	const slices = (...ranges) => ranges.map(([from, to]) => Array.from(bytes.subarray(from, to)));
+
+	it('cuts the parts out of one request for the whole range', async () => {
+		const server = await serve(bytes);
+		const url = `${server.url}/model.bm3d`;
+		const { payload, texture, range } = await parts(url);
+		expect(range[0]).toBeLessThan(payload[1]);
+		const source = await openUrl(url);
+		server.requests.length = 0;
+		const buffers = await readParts(source, range[0], range[1], [payload, texture]);
+		expect(get(server)).toEqual([`bytes=${range[0]}-${range[1] - 1}`]);
+		expect(bytesOf(buffers)).toEqual(slices(payload, texture));
+		// each part is a buffer of its own: one that a worker takes over does not detach the other
+		expect(buffers[0]).not.toBe(buffers[1]);
+		expect(buffers[0].byteLength).toBe(payload[1] - payload[0]);
+	});
+
+	it('is answered by the store when it has the parts, and a request for the whole range stores them one by one', async () => {
+		const server = await serve(bytes, { etag: '"abc"' });
+		const url = `${server.url}/model.bm3d`;
+		const { payload, texture, range } = await parts(url);
+		const store = memoryStore();
+		const { source } = await openModelFile(url, { cache: store });
+		const key = fileKey(url, 1, '"abc"');
+		server.requests.length = 0;
+		expect(bytesOf(await readParts(source, range[0], range[1], [payload, texture]))).toEqual(slices(payload, texture));
+		expect(get(server)).toEqual([`bytes=${range[0]}-${range[1] - 1}`]);
+		// the keys are those of two requests of one range each, which is what a viewer that reads them one by one asks for
+		expect(store.entries.has(`${key}#${payload[0]}-${payload[1]}`)).toBe(true);
+		expect(store.entries.has(`${key}#${texture[0]}-${texture[1]}`)).toBe(true);
+		expect(store.entries.has(`${key}#${range[0]}-${range[1]}`)).toBe(false);
+
+		server.requests.length = 0;
+		const again = await openModelFile(url, { cache: store });
+		expect(bytesOf(await readParts(again.source, range[0], range[1], [payload, texture]))).toEqual(slices(payload, texture));
+		expect(bytesOf([await again.source.read(...payload), await again.source.read(...texture)])).toEqual(slices(payload, texture));
+		expect(get(server)).toEqual(['bytes=0-127']);
+	});
+
+	it('serves a file whose parts were stored one by one, as a viewer that makes two requests for a node does', async () => {
+		const server = await serve(bytes, { etag: '"abc"' });
+		const url = `${server.url}/model.bm3d`;
+		const { payload, texture, range } = await parts(url);
+		const store = memoryStore();
+		const first = await openModelFile(url, { cache: store });
+		await first.source.read(...payload);
+		await first.source.read(...texture);
+		server.requests.length = 0;
+		const second = await openModelFile(url, { cache: store });
+		expect(bytesOf(await readParts(second.source, range[0], range[1], [payload, texture]))).toEqual(slices(payload, texture));
+		expect(get(server)).toEqual(['bytes=0-127']);
+	});
+
+	it('asks the server for the part the store lacks, and for that one only', async () => {
+		const server = await serve(bytes, { etag: '"abc"' });
+		const url = `${server.url}/model.bm3d`;
+		const { payload, texture, range } = await parts(url);
+		const store = memoryStore();
+		const first = await openModelFile(url, { cache: store });
+		await first.source.read(...texture);
+		server.requests.length = 0;
+		const second = await openModelFile(url, { cache: store });
+		server.requests.length = 0;
+		expect(bytesOf(await readParts(second.source, range[0], range[1], [payload, texture]))).toEqual(slices(payload, texture));
+		expect(get(server)).toEqual([`bytes=${payload[0]}-${payload[1] - 1}`]);
+		const key = fileKey(url, 1, '"abc"');
+		expect(store.entries.has(`${key}#${payload[0]}-${payload[1]}`)).toBe(true);
+	});
+
+	it('goes on when the store fails', async () => {
+		const failing = { get: async () => Promise.reject(new Error('full')), put: async () => Promise.reject(new Error('full')), evict: async () => Promise.reject(new Error('full')) };
+		const source = cachedSource(bufferSource(bytes), failing, 'u', 'k');
+		expect(bytesOf(await readParts(source, 128, 200, [[128, 140], [160, 200]]))).toEqual(slices([128, 140], [160, 200]));
 	});
 });
 

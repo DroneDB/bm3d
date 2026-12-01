@@ -25,7 +25,7 @@ function fakePayload(seed, length) {
  * With `textures`, three textures (nodes 1 and 2 share the second). The sizes of the payloads are
  * odd on purpose, so that the padding to 8 is exercised.
  */
-export function modelSpec({ textures = true, colors = false, normals = true } = {}) {
+export function modelSpec({ textures = true, colors = false, normals = true, layout } = {}) {
 	const tex = (n) => (textures ? n : undefined);
 	const node = (i, error, vertexCount, faceCount, patches) => ({
 		payload: fakePayload(i, 37 + 11 * i),
@@ -48,6 +48,7 @@ export function modelSpec({ textures = true, colors = false, normals = true } = 
 		textures: textures ? [fakeWebp(40), fakeWebp(53), fakeWebp(64)] : [],
 		normals,
 		colors,
+		layout,
 		sphere: { center: [0, 0, 0], radius: 1.5 },
 		metadata: { generator: 'bm3d 1.0.0', source: { name: 'test.obj', vertices: 94, faces: 56 } },
 	};
