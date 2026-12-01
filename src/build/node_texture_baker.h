@@ -26,6 +26,10 @@ struct NodeTexture {
 	Image image;          //the texture as stored, row 0 at the top (v = 1)
 	float error = 0;      //the error of the node, in the units of the model
 	float pixelsPerEdge = 0; //the mean length of an edge of the node, in texels
+	//How the charts that repeat their texture were packed, before the texture was made smaller to
+	//its stored size: their texels, and the longest side one of them may have (0 when the node has none)
+	int64_t wrappedTexels = 0;
+	int wrappedSideLimit = 0;
 };
 
 //Makes the texture of a node out of the pyramid of the model's textures: the pieces of texture its

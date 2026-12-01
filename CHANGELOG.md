@@ -2,7 +2,7 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
-## Unreleased
+## 1.2.0
 
 Models with projected coordinates are built, the command line and the library report how far a build has got, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 are the same, metadata included.
 
@@ -46,6 +46,26 @@ Models with projected coordinates are built, the command line and the library re
   finished build prints `1.0000`), flushed, and never in the middle of a heartbeat line, which is as it
   was. Giving the option twice is a usage error like a second `--threads`; the exit codes and the
   output without the option are unchanged.
+- **A texture that repeats over a surface no longer cuts the model into tiny nodes.** A texture is
+  tiled when the triangles that use it cover more than 4 units of its texture space (more than
+  four repeats of it; the area is summed in double precision as the file is read, and a shift of
+  the coordinates by whole repeats does not change it). The kd-tree cut a leaf whose texels
+  weighed more than a node holds down to 32 triangles, counting every repeat as new texels; a
+  floor or a facade that repeats a small picture 50 times made hundreds of nodes of a few
+  triangles whose textures were the same picture. The weight of a tiled texture alone now cuts a
+  leaf only down to a sixteenth of a node (1024 of the 16384 triangles); a leaf whose texture that is not
+  tiled weighs more than a node still goes down to 32. Models without a tiled texture build the
+  same tree. Where the levels that only make a texture coarser are counted, the repeats of a tiled
+  texture count at most the texels of one node texture.
+- **The pieces of texture a node repeats are made smaller until they fit its texture.** The packing
+  already halved the longest side of the pieces that repeat their texture (from 4096 to 64 texels)
+  until they packed; it now also halves it until those pieces hold no more texels than a node
+  texture (the largest side squared), as they are then scaled down to that size anyway. At 64
+  texels they may hold more. A piece smaller than the limit keeps its size, and a node without
+  such pieces, or a build without a limit on the node texture, is made as before. A surface that
+  repeats a texture 50 times takes 52 nodes and 37 million texels in the file instead of 620 nodes
+  and 351 million, and the architectural model OfficePlan (repeated textures, 194,603 triangles) writes
+  134 MB instead of 827 MB.
 
 ## 1.1.4
 

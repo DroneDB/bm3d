@@ -26,6 +26,7 @@ for more details.
 
 #include "trianglesoup.h"
 #include "meshloader.h"
+#include "texture_tiling.h"
 #include "mesh_loader_registry.h"
 
 /* triangles are organized in levels, each one with half the triangle of the lower one
@@ -74,6 +75,9 @@ public:
 	bool hasFaceColors() const { return has_face_colors; }
 
 protected:
+	//the area the triangles read from the files cover of each texture, counted while a file is
+	//read (the triangles of the coarser levels, which the stream gets later, are not counted)
+	TextureTiling tiling;
 	std::vector<std::vector<uint64_t> > levels; //for each level the list of blocks
 	std::vector<uint64_t> order;          //order of the block for streaming
 

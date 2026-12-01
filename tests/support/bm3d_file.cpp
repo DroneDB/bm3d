@@ -48,6 +48,10 @@ Bm3dFile readBm3dFile(const fs::path& path) {
         const auto& node = reader->nodes()[n];
         f.leaf.push_back(reader->isLeaf(n));
         f.error.push_back(node.error);
+        f.children.emplace_back();
+        for (uint32_t p = reader->patchBegin(n); p < reader->patchEnd(n); p++)
+            if (reader->patches()[p].node != reader->sink())
+                f.children.back().push_back(reader->patches()[p].node);
         f.center.push_back({node.sphere.center[0], node.sphere.center[1], node.sphere.center[2]});
         f.nodeTexture.push_back(int(reader->nodeTexture(n)));
     }

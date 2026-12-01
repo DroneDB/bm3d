@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <utility>
@@ -89,7 +90,9 @@ struct ChartRects {
 //smaller: a floor that repeats a texture of 1024 texels 50 times would otherwise need a node texture
 //of 51200 texels, which does not pack
 const int MAX_WRAPPED_CHART_SIDE = 4096;
-//The packing halves that side until the charts fit, down to this
+//The packing halves that side until the charts fit, and until the charts that repeat their texture
+//take no more texels than a node texture holds (the texture is made smaller to that size at the end,
+//and the texels of a repeat beyond it would only be thrown away, after being drawn and packed), down to this
 const int MIN_WRAPPED_CHART_SIDE = 64;
 
 //The faces of a textured model that have no texture (a material with a colour and no map_Kd) are drawn
@@ -370,6 +373,15 @@ Image readChart(const Charts &charts, const ChartRects &rects, size_t chart, Tex
 	});
 }
 
+//The texels of the charts that repeat their texture
+int64_t wrappedTexels(const ChartRects &rects) {
+	int64_t texels = 0;
+	for(size_t b = 0; b < rects.sizes.size(); b++)
+		if(rects.wrapped[b])
+			texels += int64_t(rects.sizes[b][0]) * int64_t(rects.sizes[b][1]);
+	return texels;
+}
+
 //Packs the rectangles in one image, in a square of 1096 texels on a side or, if they do not fit, in
 //one twice as large, up to four times. False when they do not fit in the largest.
 bool packRects(const std::vector<vcg::Point2i> &sizes, Packing &packing) {
@@ -508,16 +520,24 @@ NodeTexture NodeTextureBaker::bake(TMesh &mesh, int level, bool simplified) {
 	                                    [](const TFace &face) { return !face.IsD() && int(face.tex) < 0; });
 	ChartRects rects;
 	Packing packing;
-	//the charts that repeat their texture are made smaller until the node texture packs
-	for(int maxWrappedSide = MAX_WRAPPED_CHART_SIDE;; maxWrappedSide /= 2) {
+	//the charts that repeat their texture are made smaller until they hold no more texels than a node
+	//texture does and the node texture packs, or they are as small as they get: then they only have to pack
+	const int64_t maxTexels = int64_t(maxNodeTextureSide_) * int64_t(maxNodeTextureSide_);
+	int maxWrappedSide = MAX_WRAPPED_CHART_SIDE;
+	for(;; maxWrappedSide /= 2) {
 		rects = chartRects(charts, atlas_, level, maxWrappedSide);
+		const bool smallest = maxWrappedSide / 2 < MIN_WRAPPED_CHART_SIDE;
+		//no side limit (0) puts no limit on the texels; packing is not tried while the charts
+		//are to be made smaller anyway
+		if(!smallest && maxNodeTextureSide_ > 0 && wrappedTexels(rects) > maxTexels)
+			continue;
 		std::vector<vcg::Point2i> sizes = rects.sizes;
 		if(plainChart)
 			sizes.push_back(vcg::Point2i(PLAIN_CHART_SIDE, PLAIN_CHART_SIDE));
 		if(packRects(sizes, packing))
 			break;
 		const bool repeats = std::find(rects.wrapped.begin(), rects.wrapped.end(), true) != rects.wrapped.end();
-		if(!repeats || maxWrappedSide / 2 < MIN_WRAPPED_CHART_SIDE) {
+		if(!repeats || smallest) {
 			//an error, not a blank node texture: the texture coordinates of the node are not
 			//remapped on this path, so its texture would be the size of the failed packing
 			//(over 16K a side, gigabytes of memory) and its pixels unset.
@@ -534,6 +554,8 @@ NodeTexture NodeTextureBaker::bake(TMesh &mesh, int level, bool simplified) {
 
 	NodeTexture result;
 	nodeError(mesh, storedSize, simplified, result);
+	result.wrappedTexels = wrappedTexels(rects);
+	result.wrappedSideLimit = result.wrappedTexels > 0 ? maxWrappedSide : 0;
 
 	//copy the charts into the image using the mapping
 	std::map<std::pair<int, std::pair<int, int>>, Image> smallerRepeats;

@@ -64,6 +64,8 @@ void Stream::load(MeshLoader *loader) {
 		for(auto tex: loader->textureFilenames()) {
 			textures.push_back(tex);
 		}
+		for(size_t i = 0; i < textures.size(); i++)
+			textures[i].tiled = tiling.tiled(i);
 	}
 }
 
@@ -88,6 +90,7 @@ void Stream::clear() {
 	levels.clear();
 	order.clear();
 	textures.clear();
+	tiling.clear();
 	vertex_count = 0;
 	current_triangle = 0;
 	current_block = 0;
@@ -126,6 +129,7 @@ StreamSoup::StreamSoup(const std::string &prefix, const bm3d::detail::MeshLoader
 void StreamSoup::loadMesh(MeshLoader *loader) {
 	loader->setMaxMemory(maxMemory());
 	loader->setTextureOffset(textures.size());
+	tiling.begin(textures.size(), loader->textureFilenames().size());
 	//get 128Mb of data
 	uint32_t length = (1<<20); //times 52 bytes.
 	std::unique_ptr<Triangle[]> triangles(new Triangle[length]);
@@ -136,6 +140,7 @@ void StreamSoup::loadMesh(MeshLoader *loader) {
 			assert(triangles[i].node == 0);
 			for(int k = 0; k < 3; k++)
 				countUvVertex(triangles[i].vertices[k], triangles[i].tex);
+			tiling.add(triangles[i]);
 			pushTriangle(triangles[i]);
 		}
 	}

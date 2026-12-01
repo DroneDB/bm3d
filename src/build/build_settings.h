@@ -30,6 +30,11 @@ struct BuildSettings {
 	//the memory the kd-tree may keep mapped
 	uint64_t treeMemory() const { return (uint64_t(1) << 20) * static_cast<uint64_t>(ramBufferMb) / 2; }
 
+	//The most texels a node texture holds, 0 when its side is not limited
+	double nodeTextureTexels() const {
+		return maxNodeTextureSide > 0 ? double(maxNodeTextureSide) * double(maxNodeTextureSide) : 0.0;
+	}
+
 	//The weight of a texel in the kd-tree, which splits a node when the weight of its texels passes
 	//the triangles of a node: a node holds the texels that fill its texture without downscaling, at
 	//most maxNodeTextureSide on a side. The charts of a node fill about this share of its texture

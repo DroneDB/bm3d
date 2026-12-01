@@ -153,6 +153,7 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	tree->setMaxMemory(settings_.treeMemory());
 	tree->setMaxWeight(attempt.nodeFaces);
 	tree->texelWeight = settings_.texelWeight(attempt.nodeFaces);
+	tree->maxTiledTexels = settings_.nodeTextureTexels();
 	tree->setTrianglesPerBlock(attempt.nodeFaces);
 
 	// Build the hierarchy

@@ -29,6 +29,7 @@ struct Bm3dFile {
     std::vector<int> nodeTexture;                // the texture of each node but the sink, -1 for none
     std::vector<bool> leaf;                      // nodes whose patches all point to the sink
     std::vector<float> error;                    // the error of each node but the sink
+    std::vector<std::vector<uint32_t>> children; // the nodes each node but the sink refines to (not the sink)
     std::vector<std::array<float, 3>> center;    // the center of the bounding sphere of each node but the sink
     std::string contentHash;                     // SHA-256 of the file but for the metadata block
 };

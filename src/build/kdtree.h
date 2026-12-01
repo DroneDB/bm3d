@@ -37,13 +37,18 @@ public:
 	float middle;
 	int children[2];     //first and second child
 	int block;             //bin where triangle are stored.
-	double weight = 0.0;
+	//the texel weight of the triangles of this leaf, those of tiled textures apart from the rest
+	//(see KDTreeSoup::pushTriangle)
+	double untiledWeight = 0.0;
+	double tiledWeight = 0.0;
 	bool divisible = true; //false once a split of this leaf turned out not to divide it (see KDTree::split)
 
 	KDCell(): split(-1), middle(0), block(-1) {
 		children[0] = children[1] = -1;
 	}
 	bool isLeaf() { return children[0] < 0; }
+	double weight() const { return untiledWeight + tiledWeight; }
+	void addWeight(double w, bool tiled) { (tiled ? tiledWeight : untiledWeight) += w; }
 };
 
 class KDTree {
@@ -100,12 +105,19 @@ public:
 	//sixteenth of a block: the texels of a node all go in one texture, which must stay small
 	//enough to load, however few triangles cover them
 	static const uint32_t min_heavy_triangles = 32;
+	//The most texels the tiled textures of a node can add to what it holds: the baker draws the
+	//repeats of the node's charts in at most this many (the area of a node texture), however many
+	//times the triangles repeat them. 0 puts no limit.
+	double maxTiledTexels = 0;
 	KDTreeSoup(const std::string &prefix, float adapt = 0.333): VirtualTriangleSoup(prefix), KDTree(adapt) {}
 	void setMaxMemory(uint64_t m) { return VirtualTriangleSoup::setMaxMemory(m); }
 	void setMaxWeight(uint32_t weight) { max_weight = double(weight); }
 	void clear();
 	void pushTriangle(Triangle &t);
 	double weight(Triangle &t);
+	//whether the texture of the triangle is tiled (a triangle with no texture, or one the tree
+	//has no texture for, is not)
+	bool isTiled(const Triangle &t) const;
 	//the texels per triangle of the leaf that holds the median triangle, at the scale of the
 	//current level; 0 without textures
 	double medianTexelsPerTriangle();

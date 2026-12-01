@@ -229,4 +229,39 @@ TEST(TextureResolution, aCoarserTextureAveragesTheDetailsOfTheFinerOne) {
     EXPECT_TRUE(sawInner) << "the model has no coarser level";
 }
 
+// A texture repeated many times over a surface is no more texels than a node texture holds: the
+// repeats are drawn, in the node texture, at a size that fits it. The nodes are cut by their
+// triangles and not by the repeats (a node of 32 triangles each of a few thousand texels), and the
+// textures of all of them are not many times the texels of the source.
+TEST(TextureResolution, aTextureRepeatedFiftyTimesIsNotCutIntoNodesByItsRepeats) {
+    TempDir dir;
+    writeTexture(dir.file("texture.bmp"), 256, detail);
+    writeGridModel(dir.path(), 64, "texture.bmp", {50, {-0.3, 0.1}});
+    const fs::path out = dir.file("grid.bm3d");
+    ASSERT_NO_THROW(bm3d::build(dir.file("grid.obj"), out));
+    const Bm3dFile n = readBm3dFile(out);
+    const TexelCount c = countTexels(n);
+    // 8192 triangles: the leaves hold 4096 at most, a few leaves cover the surface (it was 385 leaves)
+    size_t leaves = 0;
+    for (bool leaf : n.leaf)
+        leaves += leaf ? 1 : 0;
+    EXPECT_LE(leaves, 40u) << "leaves";
+    EXPECT_LE(c.leaves + c.inner, 64e6) << "texels of the node textures (it was 351 million)";
+    EXPECT_LE(c.largestSide, kMaxNodeTextureSide);
+}
+
+// Two triangles over 40 repeats of 256 texels: the node texture is at the largest size, and no larger
+TEST(TextureResolution, aTextureRepeatedFortyTimesByTwoTrianglesFillsOneNodeTexture) {
+    TempDir dir;
+    writeTexture(dir.file("texture.bmp"), 256, detail);
+    writeGridModel(dir.path(), 1, "texture.bmp", {40, {0.2, -0.7}});
+    const fs::path out = dir.file("grid.bm3d");
+    ASSERT_NO_THROW(bm3d::build(dir.file("grid.obj"), out));
+    const Bm3dFile n = readBm3dFile(out);
+    const TexelCount c = countTexels(n);
+    EXPECT_EQ(n.nodeTexture.size(), 1u);
+    EXPECT_LE(c.leaves + c.inner, double(kMaxNodeTextureSide) * kMaxNodeTextureSide);
+    EXPECT_GE(c.largestSide, kMaxNodeTextureSide / 2);
+}
+
 }  // namespace

@@ -35,6 +35,9 @@ public:
 	std::string alphaFilename;
 	uint32_t width = 0;
 	uint32_t height = 0;
+	//Whether the triangles that use it repeat it over the surface (see TextureTiling), known once
+	//the whole mesh has been read
+	bool tiled = false;
 
 	bool isCutout() const { return !alphaFilename.empty(); }
 	bool operator==(const LoadTexture &other) const {

@@ -58,6 +58,11 @@ struct RepeatCase {
     const char* name;
     int cells;  // of the grid, along each side
     GridTexCoords uv;
+    // What the file may hold, 0 for no limit: the nodes, and the texels of their textures. A texture
+    // repeated many times is no more texels than a node texture holds, so the nodes cut small for
+    // it (down to 32 triangles) and the textures of those nodes would only be a copy of one another.
+    size_t maxNodes = 0;
+    double maxTexels = 0;
 };
 
 void PrintTo(const RepeatCase& c, std::ostream* out) {
@@ -96,9 +101,11 @@ TEST_P(TextureRepeat, eachTriangleShowsTheTexelsOfItsWrappedCoordinates) {
     const Bm3dFile file = readBm3dFile(out);
     ASSERT_FALSE(file.textures.empty());
     int checked = 0, wrong = 0;
+    double texels = 0;
     for (size_t node = 0; node < file.nodeTexture.size(); node++) {
         ASSERT_GE(file.nodeTexture[node], 0) << "node " << node;
         const DecodedImage image = decodeWebp(file.textures[size_t(file.nodeTexture[node])]);
+        texels += double(image.width) * image.height;
         const NodeMesh mesh = readNode(out, uint32_t(node));
         ASSERT_EQ(mesh.uvs.size(), mesh.positions.size()) << "node " << node;
         for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
@@ -139,6 +146,33 @@ TEST_P(TextureRepeat, eachTriangleShowsTheTexelsOfItsWrappedCoordinates) {
     }
     EXPECT_GT(checked, 2 * c.cells * c.cells) << "too few points away from the edges of the texture";
     EXPECT_EQ(wrong, 0) << "of " << checked << " points";
+    if (c.maxNodes > 0)
+        EXPECT_LE(file.nodeTexture.size(), c.maxNodes) << "nodes";
+    if (c.maxTexels > 0)
+        EXPECT_LE(texels, c.maxTexels) << "texels of the node textures";
+}
+
+// A node is never more precise than the nodes it refines to: the viewer draws a node when its error
+// is small enough, and the nodes below it would otherwise not be needed. The surfaces whose texture
+// repeats have many nodes cut small and levels that only make the texture coarser.
+TEST(TextureRepeatErrors, noNodeHasAnErrorSmallerThanTheErrorOfAChild) {
+    for (const RepeatCase& c : {RepeatCase{"fifty", 64, {50, {-0.3, 0.1}}}, RepeatCase{"eight", 64, {8, {0.2, 0}}}}) {
+        TempDir dir;
+        writeBmp(dir.file("texture.bmp"), makeRaster(kTextureSide, kTextureSide, 3, placeColour));
+        writeGridModel(dir.path(), c.cells, "texture.bmp", c.uv);
+        const fs::path out = dir.file("grid.bm3d");
+        ASSERT_NO_THROW(bm3d::build(dir.file("grid.obj"), out));
+        const Bm3dFile file = readBm3dFile(out);
+        ASSERT_EQ(file.children.size(), file.error.size());
+        size_t refined = 0;
+        for (size_t node = 0; node < file.error.size(); node++)
+            for (const uint32_t child : file.children[node]) {
+                refined++;
+                ASSERT_LT(child, file.error.size());
+                EXPECT_GE(file.error[node], file.error[child]) << c.name << ": node " << node << ", child " << child;
+            }
+        EXPECT_GT(refined, 0u) << c.name;
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -150,11 +184,12 @@ INSTANTIATE_TEST_SUITE_P(
                       // squares of a quarter of the texture, half of them across an edge of it
                       RepeatCase{"acrossTheEdges", 4, {1, {0.375, 0.125}}},
                       RepeatCase{"repeatedThreeTimes", 8, {3, {0, 0}}},
-                      // the nodes are cut small to keep the texels of the texture repeated 50 times
-                      RepeatCase{"repeatedFiftyTimes", 64, {50, {-0.3, 0.1}}},
+                      // the nodes are cut by their triangles, not by the repeats of the texture
+                      // (620 nodes and 351 million texels, before the weight of the repeats was limited)
+                      RepeatCase{"repeatedFiftyTimes", 64, {50, {-0.3, 0.1}}, 100, 64e6},
                       // two triangles over 40 repeats of 256 texels, 10240 texels a side: the repeat
                       // is made smaller for the node texture to pack
-                      RepeatCase{"repeatedFortyTimesByTwoTriangles", 1, {40, {0.2, -0.7}}}),
+                      RepeatCase{"repeatedFortyTimesByTwoTriangles", 1, {40, {0.2, -0.7}}, 1, 1024.0 * 1024.0}),
     [](const ::testing::TestParamInfo<RepeatCase>& info) { return std::string(info.param.name); });
 
 }  // namespace

@@ -297,12 +297,13 @@ void KDTreeSoup::splitNode(KDCell &node, KDCell &child0, KDCell &child1) {
 		int c = 0;
 		if(mask != 0)
 			c = assign(t, mask, axis, node.middle);
-		double w = weight(t);
+		const double w = weight(t);
+		const bool tiled = isTiled(t);
 		if(c == 0) {
-			child0.weight += w;
+			child0.addWeight(w, tiled);
 			source[n0++] = t;
 		} else {
-			child1.weight += w;
+			child1.addWeight(w, tiled);
 			dest.push_back(t);
 		}
 	}
@@ -330,13 +331,19 @@ void KDTreeSoup::pushTriangle(Triangle &t) {
 				w = weight(t);
 			uint32_t node_triangles = occupancy[node.block];
 			bool too_large = node_triangles >=triangles_per_block;
-			bool too_heavy = node.weight > max_weight;
-			bool too_small = node_triangles < (too_heavy ? min_heavy_triangles : triangles_per_block/16);
+			bool too_heavy = node.weight() > max_weight;
+			//A tiled texture draws the same texels again and again, and the baker keeps the node
+			//texture small however many repeats there are: its weight alone is no reason to cut a
+			//leaf into pieces of a few triangles, as the texels of a texture drawn once are. A leaf
+			//is cut that small only by the weight of the textures that are not tiled; the whole
+			//weight cuts it down to the usual floor of a leaf.
+			bool too_heavy_untiled = node.untiledWeight > max_weight;
+			bool too_small = node_triangles < (too_heavy_untiled ? min_heavy_triangles : triangles_per_block/16);
 			//a leaf that cannot be divided takes triangles as long as it has room for them
 			if(too_small || (!too_large && (!too_heavy || !node.divisible))) {
 				Soup soup = get(node.block);
 				soup.push_back(t);
-				node.weight += w;
+				node.addWeight(w, isTiled(t));
 				break;
 			}
 			if(!node.divisible)
@@ -368,6 +375,10 @@ double KDTreeSoup::weight(Triangle &t) {
 	return area*w*h*texelScale*texelWeight;
 }
 
+bool KDTreeSoup::isTiled(const Triangle &t) const {
+	return t.tex >= 0 && size_t(t.tex) < textures.size() && textures[size_t(t.tex)].tiled;
+}
+
 double KDTreeSoup::medianTexelsPerTriangle() {
 	if(textures.empty() || texelWeight <= 0)
 		return 0;
@@ -379,7 +390,15 @@ double KDTreeSoup::medianTexelsPerTriangle() {
 		const uint32_t count = occupancy[cell.block];
 		if(count == 0)
 			continue;
-		leaves.emplace_back(cell.weight / texelWeight / count, count);
+		//The repeats of a tiled texture are not all texels of the leaf: the baker draws them in the
+		//texture of the node at a size that texture holds, whatever the repeat count. Counted in
+		//full they would put the median density of a model of repeated textures at millions of
+		//texels for each triangle, and many levels of the model would only make a texture coarser;
+		//they count at most the texels of one node texture.
+		double texels = cell.untiledWeight / texelWeight;
+		const double tiledTexels = cell.tiledWeight / texelWeight;
+		texels += maxTiledTexels > 0 ? std::min(tiledTexels, maxTiledTexels) : tiledTexels;
+		leaves.emplace_back(texels / count, count);
 		triangles += count;
 	}
 	std::sort(leaves.begin(), leaves.end());
