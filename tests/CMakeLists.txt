@@ -139,6 +139,7 @@ bm3d_add_tests(bm3d_integration_tests integration
     integration/texture_resolution_test.cpp)
 
 bm3d_add_tests(bm3d_cli_tests cli
+    cli/cli_conditions_test.cpp
     cli/cli_manifest_test.cpp
     cli/cli_test.cpp
     cli/cli_paths_test.cpp)
@@ -148,6 +149,7 @@ target_compile_definitions(bm3d_cli_tests PRIVATE "BM3D_TEST_EXE=\"$<TARGET_FILE
 
 bm3d_add_tests(bm3d_determinism_tests determinism
     determinism/determinism_test.cpp
+    determinism/loaded_test.cpp
     determinism/spill_test.cpp)
 # The tests that make the builder spill run it in the process, with the memory they give it
 target_link_libraries(bm3d_determinism_tests PRIVATE bm3d_corto bm3d_vcg)
