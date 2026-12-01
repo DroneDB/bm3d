@@ -66,14 +66,16 @@ struct Outcome {
 
 // What the first level of a model needs to be built, the way the pipeline gives it
 struct Model {
-    enum Kind { Plain, Textured };
+    // Spilling: the memory of the builder holds none of the tiles of the texture
+    enum Kind { Plain, Textured, Spilling };
 
-    explicit Model(Kind kind) {
+    explicit Model(Kind modelKind): kind(modelKind) {
         if (kind == Plain) {
             writeTextFile(dir.file("model.obj"), objOf(waveTriangles(kWaveSquares)));
             input = dir.file("model.obj");
         } else {
-            writeBmp(dir.file("texture.bmp"), makeRaster(256, 256, 3, [](int band, int x, int y) {
+            const int side = kind == Spilling ? 2048 : 256;
+            writeBmp(dir.file("texture.bmp"), makeRaster(side, side, 3, [](int band, int x, int y) {
                          return double((x * 7 + y * 13 + band * 50) % 256);
                      }));
             writeGridModel(dir.path(), kGridCells, "texture.bmp");
@@ -94,6 +96,8 @@ struct Model {
         BuildSettings settings;
         settings.nodeFaces = kNodeFaces;
         settings.threadMemory = threadMemory;
+        if (kind == Spilling)
+            settings.ramBufferMb = 4;
         const std::string scratch = pathToUtf8(dir.makeDir("scratch" + std::to_string(threads)));
         StreamSoup stream(scratch + "/stream");
         stream.setMaxMemory(settings.buildMemory());
@@ -124,6 +128,7 @@ struct Model {
         return outcome;
     }
 
+    Kind kind;
     TempDir dir;
     fs::path input;
 };
@@ -256,6 +261,22 @@ TEST_P(LevelBuilderOrder, everyThreadIsStoppedWhenTheBuildEndsWhetherItSucceedsO
 #endif
     }
     (void)before;
+}
+
+// The build ends while the tiles of the nodes behind the one that fails are still to be read back, and the
+// nodes wait for them: none of it is kept (the leak sanitizer sees what is), and the threads are gone
+TEST(LevelBuilderMemory, aBuildThatFailsLetsGoOfTheTilesThatWereNotReadBackAndOfTheNodesThatWaitForThem) {
+    const Model model(Model::Spilling);
+    for (int threads : {1, 2, 16}) {
+        const Outcome outcome = model.build(threads, [](unsigned block, NodeStage stage, const Logger&) {
+            if (stage != NodeStage::Compose)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(block == 0 ? 60 : 100));
+            if (block == 0)
+                throw Error("the first node fails");
+        });
+        EXPECT_EQ(outcome.error, "the first node fails") << threads << " threads";
+    }
 }
 
 TEST(LevelBuilderMemory, theWorkInFlightIsHeldToTheBudget) {
