@@ -4,7 +4,7 @@ All notable changes to bm3d are listed here. The version is in `VERSION`.
 
 ## 1.2.0
 
-Models with projected coordinates are built, the command line and the library report how far a build has got, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 are the same, metadata included.
+Models with projected coordinates are built, models that repeat a texture are built in a size and a time in proportion to their input, the command line and the library report how far a build has got, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 that repeat no texture are the same, metadata included (but for the version in the generator).
 
 - **Models far from 0 are built.** A survey in a projected system has a first vertex like
   `1200133.06 8179735.03 47.5`, where a float has steps of 0.125: the loaders stored the positions as
