@@ -1,14 +1,21 @@
 # Copyright (C) 2026 Digipa
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The tests under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, built with the
-# Clang of the runner image. The flags are given here, not in CMakeLists.txt: the project sets no
-# compiler flag of its own. The ports come from vcpkg uninstrumented; the project's code and the
-# imported sources are instrumented.
+# The tests under AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer, and under
+# ThreadSanitizer, built with the Clang of the runner image. The flags are given here, not in
+# CMakeLists.txt: the project sets no compiler flag of its own. The ports come from vcpkg
+# uninstrumented; the project's code and the imported sources are instrumented.
 #
 # No suppressions: any report of the sanitizers is a failure. The undefined behaviour and the leak
 # that corto had are fixed by third_party/corto-patches/. The robustness tests run their mutation
 # loop with more runs here than in ci.yml, on the instrumented program.
+#
+# The thread sanitizer runs the builds on several threads: the unit tests of the executor and of the
+# stages of a node, the integration tests, the determinism tests (which build with 1 to 16 threads) and
+# the robustness tests. The libraries the build links come from vcpkg without instrumentation: the
+# sanitizer sees their accesses to memory the project passes them (the image buffers), and not their
+# internals, so a report inside one of them is a mistake of the project in how it shares what it
+# gives them, not in the library. There are no suppressions here either: any report is a failure.
 #
 # The vcpkg binary cache is the one of the linux-clang job of ci.yml, saved by whichever job gets
 # past its configure step first, even when the tests fail afterwards.
@@ -28,6 +35,8 @@ concurrency:
 
 env:
   TEST_LABELS: unit|integration|cli|robustness|golden|determinism
+  # The thread sanitizer slows a build down about ten times: the tests that run the builder on threads
+  TSAN_TEST_LABELS: unit|integration|robustness|determinism
   # Runs of the mutation loop of the robustness tests (ci.yml runs fewer)
   BM3D_MUTATION_RUNS: "500"
 
@@ -80,6 +89,69 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: logs-sanitizers
+          if-no-files-found: ignore
+          path: |
+            build/vcpkg-manifest-install.log
+            build/Testing/Temporary/LastTest.log
+            ${{ env.VCPKG_ROOT }}/buildtrees/**/*.log
+
+      # Last, so that it runs after failed tests as well
+      - name: Save the vcpkg binary cache
+        if: always() && steps.configure.outcome == 'success'
+        uses: ./.github/actions/vcpkg-save
+        with:
+          key: ${{ steps.vcpkg.outputs.cache-primary-key }}
+          cache-hit: ${{ steps.vcpkg.outputs.cache-hit }}
+
+  tsan:
+    name: clang TSan
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang-18
+      CXX: clang++-18
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        # nasm: libjpeg-turbo's port needs it.
+        run: sudo apt-get update && sudo apt-get install -y nasm ninja-build pkg-config
+
+      - name: vcpkg at the pinned commit, with the binary cache of linux-clang
+        id: vcpkg
+        uses: ./.github/actions/vcpkg
+        with:
+          cache-name: linux-clang
+
+      - name: Configure (optimised a little, with debug information, assertions on)
+        id: configure
+        run: >
+          cmake --preset release
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DBM3D_BUILD_TESTS=ON
+          "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer"
+          "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -g"
+          "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Allow the sanitizer runtimes' memory layout
+        # The runner kernel randomizes mmap with 32 bits; the sanitizer runtimes expect at most
+        # 28 and stop at start-up ("unexpected memory mapping") otherwise.
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Test
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+          # Fewer runs of the mutation loop than under the address sanitizer: each is a process that builds
+          BM3D_MUTATION_RUNS: "100"
+        run: ctest --test-dir build -L "$TSAN_TEST_LABELS" --no-tests=error --output-on-failure
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-tsan
           if-no-files-found: ignore
           path: |
             build/vcpkg-manifest-install.log

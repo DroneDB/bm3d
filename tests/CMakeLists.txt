@@ -104,6 +104,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/texel_blanking_test.cpp
     unit/texture_spill_test.cpp
     unit/texture_tiling_test.cpp
+    unit/thread_use_test.cpp
     unit/tiled_weight_test.cpp
     unit/tone_map_test.cpp
     unit/wrapped_chart_test.cpp

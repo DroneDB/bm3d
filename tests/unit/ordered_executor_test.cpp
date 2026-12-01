@@ -38,6 +38,25 @@ size_t threadsOfTheProcess() {
 #endif
 }
 
+// Starts and stops a thread, so that what a process starts for its own use when it starts its first
+// thread (the thread sanitizer has one) is not counted as a thread of the executor
+void warmUpThreads() {
+    {
+        OrderedExecutor executor(2);
+        executor.wait(executor.submit([] { return 0; }));
+    }
+#ifdef __linux__
+    size_t last = threadsOfTheProcess();
+    for (int i = 0; i < 100; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        const size_t now = threadsOfTheProcess();
+        if (now == last && i > 10)
+            break;
+        last = now;
+    }
+#endif
+}
+
 TEST(OrderedExecutor, withOneThreadNoThreadIsStartedAndTheTaskRunsWhereItIsSubmitted) {
     const size_t before = threadsOfTheProcess();
     OrderedExecutor executor(1);
@@ -63,6 +82,7 @@ TEST(OrderedExecutor, withOneThreadNoThreadIsStartedAndTheTaskRunsWhereItIsSubmi
 }
 
 TEST(OrderedExecutor, threadsMinusOneThreadsAreStarted) {
+    warmUpThreads();
     const size_t before = threadsOfTheProcess();
     {
         OrderedExecutor executor(4);

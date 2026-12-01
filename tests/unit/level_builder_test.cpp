@@ -233,6 +233,11 @@ TEST_P(LevelBuilderOrder, aNodeThatFailsEarlyDoesNotHideAnEarlierNodeThatFailsLa
 
 TEST_P(LevelBuilderOrder, everyThreadIsStoppedWhenTheBuildEndsWhetherItSucceedsOrFails) {
     const Model model(GetParam());
+    // a first build with threads, so that what a process starts for its own use with its first thread (the
+    // thread sanitizer has one) is not counted
+    model.build(2, Script().probe());
+    for (int i = 0; i < 20; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const size_t before = threadsOfTheProcess();
     for (bool fail : {false, true}) {
         Script script;

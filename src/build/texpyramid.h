@@ -99,6 +99,11 @@ public:
 //smaller) run on the executor; a tile asked for before they end is waited for by the tasks that
 //need it, not by the cache.
 class TexAtlas {
+	//what an atlas that was given no executor uses: first, so that they are the last to go, after the
+	//tiles whose tasks hold the budget
+	std::unique_ptr<OrderedExecutor> ownExecutor_;
+	std::unique_ptr<ByteBudget> ownBudget_;
+
 public:
 	struct Index {
 		int tex;
@@ -217,9 +222,6 @@ private:
 	TaskResult<SpilledTile> spill(const Tile &tile);
 	Tile readBack(const DiskData &spilled);
 
-	//what an atlas that was given no executor uses
-	std::unique_ptr<OrderedExecutor> ownExecutor_;
-	std::unique_ptr<ByteBudget> ownBudget_;
 };
 
 } //namespace

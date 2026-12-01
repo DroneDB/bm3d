@@ -35,6 +35,7 @@ void OrderedExecutor::shutdown() {
 void OrderedExecutor::enqueue(const StatePtr &state, const std::vector<TaskHandle> &after) {
 	state->sequence = nextSequence_.fetch_add(1);
 	bool runNow = false;
+	bool queued = false;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		for(const TaskHandle &dependency: after) {
@@ -47,15 +48,17 @@ void OrderedExecutor::enqueue(const StatePtr &state, const std::vector<TaskHandl
 			}
 		}
 		if(state->waitingFor == 0) {
-			if(workers_.empty())
+			if(workers_.empty()) {
 				runNow = true;
-			else
+			} else {
 				ready_.emplace(state->sequence, state);
+				queued = true;
+			}
 		}
 	}
 	if(runNow)
 		run(state);
-	else if(state->waitingFor == 0)
+	else if(queued)
 		changed_.notify_all();
 }
 
