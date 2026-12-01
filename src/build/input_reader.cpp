@@ -35,11 +35,25 @@ float intervalPrecision(float a, float b) {
 	return std::log2(diff) - std::log2(max) + 23;
 }
 
-//The least bits of the three intervals of the box
-float boxFloatPrecision(const vcg::Box3f &box) {
+//The same for an axis whose positions are relative to an origin, where an interval less than a unit
+//wide is no reason to ask for nothing: it is far from 0 when the first vertex is away from the model,
+//and has lost its positions then. The step of the floats is compared with the size of the model (the
+//diagonal of its box), because an axis along which the model is flat needs few of them. A model
+//with the first vertex on it is never refused: it is less than 2 from its origin on this axis, or at
+//least a unit wide and no further from the origin than twice its size.
+float relativePrecision(float a, float b, double size) {
+	const float max = std::max(std::fabs(a), std::fabs(b));
+	if(max < 2)
+		return 23;
+	return float(std::log2(size) - std::log2(double(max)) + 23);
+}
+
+//The least bits of the three intervals of the box, whose diagonal is `size`
+float boxFloatPrecision(const vcg::Box3f &box, const InputOrigin &origin, double size) {
 	float precision = 23;
 	for(int k = 0; k < 3; k++)
-		precision = std::min(precision, intervalPrecision(box.min[k], box.max[k]));
+		precision = std::min(precision, origin.axis(k) == 0 ? intervalPrecision(box.min[k], box.max[k])
+		                                                    : relativePrecision(box.min[k], box.max[k], size));
 	return precision;
 }
 
@@ -50,15 +64,28 @@ const float kMinPrecisionBits = 12;
 //A model that is far from that point, or from 0 where the first vertex is near it, is a few floats
 //wide whatever the origin is, and neither the kd-tree nor the simplification can work with it. The
 //input is the cause: only the user can move the model.
-void requirePrecision(const StreamSoup &stream, const std::string &input) {
-	if(boxFloatPrecision(stream.box) >= kMinPrecisionBits)
+const char *const kTooFar =
+	"The model is too far from the first vertex of the file, or from the origin of its coordinates, "
+	"for the positions to be told apart: the builder stores each position relative to the first "
+	"vertex (rounded down to a whole number on each axis where it is 10000 or more from zero), and "
+	"this model is far from it compared with its own size. The first vertex may be a stray one, "
+	"away from the model. Move the model so that the first vertex of the file is on it, or so that "
+	"its coordinates are near zero, and build again: ";
+
+void requirePrecision(const StreamSoup &stream, double size, const std::string &input) {
+	if(boxFloatPrecision(stream.box, stream.origin(), size) < kMinPrecisionBits)
+		throw InputError(kTooFar + input);
+}
+
+//The loaders leave out the triangles whose vertices are the same: all of them, when the model is so
+//far from the first vertex that its positions are one float
+void requireTriangles(StreamSoup &stream, const std::string &input) {
+	if(stream.size() != 0)
 		return;
-	throw InputError("The model is too far from the first vertex of the file, or from the origin of its coordinates, "
-	                 "for the positions to be told apart: the builder stores each position relative to the first "
-	                 "vertex (rounded down to a whole number on each axis where it is 10000 or more from zero), and "
-	                 "this model is far from it compared with its own size. The first vertex may be a stray one, "
-	                 "away from the model. Move the model so that the first vertex of the file is on it, or so that "
-	                 "its coordinates are near zero, and build again: " + input);
+	if(stream.origin().isZero())
+		throw InputError("The input holds no triangles: " + input);
+	throw InputError("The input holds no triangles, or none is left of those it holds once their positions are stored. "
+	                 "If it holds triangles: " + (kTooFar + input));
 }
 
 } //namespace
@@ -68,8 +95,7 @@ void readMesh(StreamSoup &stream, const std::string &input) {
 		std::string mtl;  // not exposed yet
 		stream.load(std::vector<std::string>{input}, mtl);
 	});
-	if(stream.size() == 0)
-		throw InputError("The input holds no triangles: " + input);
+	requireTriangles(stream, input);
 
 	// in double, where the square of the largest float difference still fits
 	double squared = 0;
@@ -77,13 +103,14 @@ void readMesh(StreamSoup &stream, const std::string &input) {
 		const double extent = double(stream.box.max[k]) - double(stream.box.min[k]);
 		squared += extent * extent;
 	}
-	if(!(std::sqrt(squared) <= kMaxModelSize)) {
+	const double size = std::sqrt(squared);
+	if(!(size <= kMaxModelSize)) {
 		std::ostringstream message;
-		message << "The model is " << std::setprecision(3) << std::sqrt(squared) << " units across (the diagonal of its "
+		message << "The model is " << std::setprecision(3) << size << " units across (the diagonal of its "
 		        << "bounding box); the largest that can be built is " << kMaxModelSize << ": " << input;
 		throw InputError(message.str());
 	}
-	requirePrecision(stream, input);
+	requirePrecision(stream, size, input);
 }
 
 } //namespace

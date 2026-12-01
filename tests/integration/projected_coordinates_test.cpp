@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <string>
@@ -159,6 +160,79 @@ void expectPositions(const Built& built, const std::vector<Position>& input, dou
     EXPECT_GE(node.positions.size(), wanted.size() * 9 / 10);
 }
 
+// The wave at this offset as an OBJ with every digit of its coordinates, so that one near 0 and one
+// moved by a whole number are the same floats once the origin of the second is taken off
+std::string exactObj(const std::vector<Triangle>& triangles, const Position& offset, const std::string& colour,
+                     bool textured) {
+    std::string s = textured ? "mtllib m.mtl\n" : "";
+    for (const Triangle& t : triangles)
+        for (const auto& c : t)
+            s += line("v %.17g %.17g %.17g", c[0] + offset[0], c[1] + offset[1], c[2] + offset[2]) + colour + "\n";
+    if (textured) {
+        for (const Triangle& t : triangles)
+            for (const auto& c : t)
+                s += line("vt %.17g %.17g", c[0], c[1], 0) + "\n";
+        s += "usemtl m\n";
+    }
+    for (size_t i = 0; i < triangles.size(); i++) {
+        s += "f";
+        for (size_t k = 1; k <= 3; k++) {
+            const std::string index = std::to_string(3 * i + k);
+            s += " " + index + (textured ? "/" + index : "");
+        }
+        s += "\n";
+    }
+    return s;
+}
+
+// The same model near 0 and a whole number away: the same file but for the metadata
+void expectSameModel(const Built& far, const Built& near) {
+    ASSERT_NE(far.metadata.find(kOriginText), std::string::npos) << far.metadata;
+    ASSERT_EQ(near.metadata.find("bm3dOrigin"), std::string::npos);
+    const Bm3dFile a = readBm3dFile(far.output), b = readBm3dFile(near.output);
+    ASSERT_EQ(a.nNodes, b.nNodes);
+    for (uint32_t i = 0; i + 1 < a.nNodes; i++) {
+        const NodeMesh na = readNode(far.output, i), nb = readNode(near.output, i);
+        EXPECT_FALSE(na.normals.empty());
+        EXPECT_EQ(na.positions, nb.positions) << i;
+        EXPECT_EQ(na.normals, nb.normals) << i;
+        EXPECT_EQ(na.colors, nb.colors) << i;
+        EXPECT_EQ(na.uvs, nb.uvs) << i;
+        EXPECT_EQ(na.indices, nb.indices) << i;
+    }
+    EXPECT_EQ(a.textures, b.textures);
+    EXPECT_EQ(a.contentHash, b.contentHash);
+}
+
+// The message of the build of `input`, which must be refused as an invalid input
+std::string refusalOf(const TempDir& dir, const std::string& input) {
+    try {
+        bm3d::build(dir.file(input), dir.file("refused.bm3d"));
+        ADD_FAILURE() << input << ": the build did not throw";
+    } catch (const bm3d::Error& e) {
+        EXPECT_EQ(e.kind(), bm3d::ErrorKind::InvalidInput) << input << ": " << e.what();
+        EXPECT_FALSE(fs::exists(dir.file("refused.bm3d"))) << input;
+        return e.what();
+    }
+    return {};
+}
+
+void expectTooFar(const std::string& message) {
+    EXPECT_NE(message.find("far from the first vertex"), std::string::npos) << message;
+    EXPECT_NE(message.find("may be a stray one"), std::string::npos) << message;
+}
+
+// The wave at the offset after a first vertex that no face uses
+std::string objAfterFirst(const std::string& first, const std::vector<Facet>& facets) {
+    std::string s = "v " + first + "\n";
+    for (const Facet& f : facets)
+        for (const Position& p : f)
+            s += line("v %.17g %.17g %.17g", p[0], p[1], p[2]) + "\n";
+    for (size_t i = 0; i < facets.size(); i++)
+        s += "f " + std::to_string(3 * i + 2) + " " + std::to_string(3 * i + 3) + " " + std::to_string(3 * i + 4) + "\n";
+    return s;
+}
+
 // The members of the metadata, as the text of the number after the name
 std::string memberOf(const std::string& metadata, const std::string& name) {
     const size_t at = metadata.find("\"" + name + "\":");
@@ -281,71 +355,56 @@ TEST(ProjectedCoordinates, verticesAHundredthApartStayDifferent) {
 }
 
 // The normals, the colours and the texture coordinates of the model are the ones of the same
-// model near 0
-TEST(ProjectedCoordinates, normalsColoursAndTextureCoordinatesAreThoseOfTheModelNearZero) {
+// model near 0, to the bit
+TEST(ProjectedCoordinates, normalsAndColoursAreThoseOfTheModelNearZero) {
     TempDir dir;
     const std::string rgb = " 0.8 0.4 0.2";
-    writeTextFile(dir.file("far.obj"), objOfFacets(projectedWave(10, 1), rgb));
-    writeTextFile(dir.file("near.obj"), objOfFacets(projectedWave(10, 1, {0, 0, 0}), rgb));
+    writeTextFile(dir.file("far.obj"), exactObj(waveTriangles(40), {1200133, 8179735, 47.5}, rgb, false));
+    writeTextFile(dir.file("near.obj"), exactObj(waveTriangles(40), {0, 0, 47.5}, rgb, false));
     const Built far = buildModel(dir, "far.obj");
-    const Built near = buildModel(dir, "near.obj");
-    ASSERT_NE(far.metadata.find("bm3dOrigin"), std::string::npos);
-    ASSERT_EQ(near.metadata.find("bm3dOrigin"), std::string::npos);
-
-    const NodeMesh a = readNode(far.output), b = readNode(near.output);
-    ASSERT_EQ(a.positions.size(), b.positions.size());
-    ASSERT_FALSE(a.colors.empty());
-    ASSERT_FALSE(a.normals.empty());
-    for (size_t i = 0; i < a.positions.size(); i++) {
-        // the same vertex: the one of the model near 0 that is nearest to this one, shifted
-        size_t match = 0;
-        double nearest = 1e30;
-        for (size_t j = 0; j < b.positions.size(); j++) {
-            double d = 0;
-            for (int k = 0; k < 3; k++)
-                d += std::fabs(double(a.positions[i][k]) + far.result.origin[k] - 0 - (double(b.positions[j][k]) + kOffset[k]));
-            if (d < nearest) {
-                nearest = d;
-                match = j;
-            }
-        }
-        EXPECT_LT(nearest, 0.05);
-        EXPECT_EQ(a.colors[i], b.colors[match]) << i;
-        for (int k = 0; k < 3; k++)
-            EXPECT_NEAR(a.normals[i][k], b.normals[match][k], 0.01) << i;
-    }
+    ASSERT_FALSE(readNode(far.output).colors.empty());
+    expectSameModel(far, buildModel(dir, "near.obj"));
 }
 
 TEST(ProjectedCoordinates, aTexturedModelKeepsItsTextureCoordinates) {
     TempDir dir;
-    const auto triangles = waveTriangles(10);
-    // the same model, the positions of the second one moved by the offset (the texture coordinates
-    // are the unshifted x and y)
-    std::string far = texturedObjOf(triangles, "m.mtl");
-    std::string out;
-    std::istringstream in(far);
-    for (std::string l; std::getline(in, l);) {
-        if (l.compare(0, 2, "v ") == 0) {
-            double x, y, z;
-            std::sscanf(l.c_str() + 2, "%lf %lf %lf", &x, &y, &z);
-            l = line("v %.6f %.6f %.6f", x + kOffset[0], y + kOffset[1], z + kOffset[2]);
-        }
-        out += l + "\n";
-    }
-    writeTextFile(dir.file("far.obj"), out);
-    writeTextFile(dir.file("near.obj"), far);
+    writeTextFile(dir.file("far.obj"), exactObj(waveTriangles(40), {1200133, 8179735, 47.5}, "", true));
+    writeTextFile(dir.file("near.obj"), exactObj(waveTriangles(40), {0, 0, 47.5}, "", true));
     writeTextFile(dir.file("m.mtl"), "newmtl m\nmap_Kd t.png\n");
     writePng(dir.file("t.png"), gradientRaster(3));
-    const Built a = buildModel(dir, "far.obj");
-    const Built b = buildModel(dir, "near.obj");
-    ASSERT_NE(a.metadata.find("bm3dOrigin"), std::string::npos);
-    const NodeMesh na = readNode(a.output), nb = readNode(b.output);
-    ASSERT_EQ(na.uvs.size(), nb.uvs.size());
-    ASSERT_FALSE(na.uvs.empty());
-    EXPECT_EQ(readBm3dFile(a.output).nTextures, readBm3dFile(b.output).nTextures);
-    for (size_t i = 0; i < na.uvs.size(); i++)
-        for (int k = 0; k < 2; k++)
-            EXPECT_NEAR(na.uvs[i][k], nb.uvs[i][k], 0.01) << i;
+    const Built far = buildModel(dir, "far.obj");
+    ASSERT_FALSE(readNode(far.output).uvs.empty());
+    ASSERT_GT(readBm3dFile(far.output).nTextures, 0u);
+    expectSameModel(far, buildModel(dir, "near.obj"));
+}
+
+// A program whose locale writes a comma for the point and groups the digits gets the same file, the
+// numbers of its metadata and of the warnings included
+TEST(ProjectedCoordinates, theLocaleOfTheProgramChangesNoNumber) {
+    struct Comma : std::numpunct<char> {
+        char do_decimal_point() const override { return ','; }
+        char do_thousands_sep() const override { return '.'; }
+        std::string do_grouping() const override { return "\3"; }
+    };
+    struct GlobalLocale {
+        explicit GlobalLocale(const std::locale& locale) : before(std::locale::global(locale)) {}
+        ~GlobalLocale() { std::locale::global(before); }
+        std::locale before;
+    };
+    TempDir dir;
+    auto facets = projectedWave(10, kFloatSize);
+    writeBinaryFile(dir.file("m.stl"), binaryStl(floatsOf(facets)));
+    const Built plain = buildModel(dir, "m.stl");
+    const std::string expected = readBinaryFile(plain.output);
+    ASSERT_EQ(plain.warnings.size(), 1u);
+    Built other;
+    {
+        const GlobalLocale locale(std::locale(std::locale::classic(), new Comma));
+        other = buildModel(dir, "m.stl");
+    }
+    EXPECT_EQ(other.metadata, plain.metadata);
+    EXPECT_EQ(other.warnings, plain.warnings);
+    EXPECT_TRUE(readBinaryFile(other.output) == expected);
 }
 
 // source.bounds are in the coordinates of the input, and the axes that have no origin are written as before
@@ -527,23 +586,107 @@ TEST(ProjectedCoordinates, aFirstVertexThatIsNotANumberIsRefused) {
     }
 }
 
-// A huge coordinate that a float holds is the origin of its axis: the build does not break on it
-TEST(ProjectedCoordinates, aHugeFirstCoordinateThatAFloatHoldsDoesNotBreakTheBuild) {
+// A huge coordinate that a float holds is the origin of its axis: every vertex is the same distance
+// from it, so no triangle is left, and the message names the first vertex
+TEST(ProjectedCoordinates, aHugeFirstCoordinateThatLeavesNoTriangleIsNamedAsTheCause) {
     for (const char* first : {"1e30 0 0", "3.4e38 0 0", "0 -2e30 7e29"}) {
         TempDir dir;
         std::string obj = std::string("v ") + first + "\n";
         for (const char* p : {"v 0 0 0\n", "v 1 0 0\n", "v 0 1 0\n"})
             obj += p;
         writeTextFile(dir.file("huge.obj"), obj + "f 2 3 4\n");
-        // the others are as far from the first as the first is from 0: the model is too large for a
-        // float to build, the input's fault; what matters is that the build ends, with an error of
-        // the library, and leaves nothing
-        try {
-            bm3d::build(dir.file("huge.obj"), dir.file("huge.bm3d"));
-        } catch (const bm3d::Error& e) {
-            EXPECT_EQ(e.kind(), bm3d::ErrorKind::InvalidInput) << first << ": " << e.what();
-        }
+        const std::string message = refusalOf(dir, "huge.obj");
+        EXPECT_NE(message.find("holds no triangles, or none is left"), std::string::npos) << first << ": " << message;
+        expectTooFar(message);
+        EXPECT_EQ(dir.list(), std::vector<std::string>{"huge.obj"}) << first;
     }
+}
+
+// A file that holds no triangles and has no origin is told only that
+TEST(ProjectedCoordinates, aModelNearZeroWithoutTrianglesIsToldOnlyThat) {
+    TempDir dir;
+    writeTextFile(dir.file("empty.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 1 2\n");
+    const std::string message = refusalOf(dir, "empty.obj");
+    EXPECT_EQ(message.rfind("The input holds no triangles: ", 0), 0u) << message;
+}
+
+// A model less than a unit wide whose first vertex is a stray one far from it has steps as large as
+// itself, on an axis that has an origin: refused, whether its triangles collapse or some are left
+TEST(ProjectedCoordinates, aSmallModelFarFromAStrayFirstVertexIsRefused) {
+    struct Case {
+        const char* first;
+        double size;
+        Position at;
+    };
+    const Case cases[] = {
+        {"1200133 8179735 47", 0.5, {0.1, 0.2, 0}},  // the surface near 0, as 1.1.3 built it
+        {"1200133 0 0", 0.5, {0.1, 0.2, 0}},
+        {"1200133 8179735 47", 1.9, {0.1, 0.2, 0}},
+        {"0 0 -8179735.5", 0.9, {0, 0, 0}},
+        {"1200133 8179735 47", 0.5, {700000.25, 4000000.75, 12}},  // both far from 0
+    };
+    for (const Case& c : cases) {
+        TempDir dir;
+        writeTextFile(dir.file("stray.obj"), objAfterFirst(c.first, projectedWave(20, c.size, c.at)));
+        expectTooFar(refusalOf(dir, "stray.obj"));
+    }
+}
+
+// The models that have their first vertex on them are built, however small or flat
+TEST(ProjectedCoordinates, aModelWithItsFirstVertexOnItIsBuiltHoweverSmallOrFlat) {
+    struct Case {
+        const char* name;
+        Position size, at;
+    };
+    const Case cases[] = {
+        {"tiny", {0.2, 0.2, 0.2}, kOffset},
+        {"tiny, over a whole number", {0.2, 0.2, 0.2}, {1200132.9, 8179734.95, 47.5}},
+        {"a millimetre, over a whole number", {0.001, 0.001, 0.001}, {1200132.9995, 8179734.9995, 47.5}},
+        {"flat and level", {500, 500, 0}, kOffset},
+        {"flat and level, high", {500, 500, 0}, {1200133.06, 8179735.03, 12000.7}},
+        {"a wall along y", {0, 300, 40}, kOffset},
+        {"a wall along x", {300, 0, 40}, kOffset},
+        {"a long thin one", {20000, 0.3, 0.3}, kOffset},
+        {"negative", {0.2, 0.2, 0.2}, {-1200133.06, -8179735.03, 47.5}},
+    };
+    for (const Case& c : cases) {
+        TempDir dir;
+        SCOPED_TRACE(c.name);
+        // the triangles of the model near 0 (a wall has some that are a line, which are left out)
+        uint64_t faces[2];
+        for (const bool far : {false, true}) {
+            auto facets = projectedWave(10, 1, {0, 0, 0});
+            for (Facet& f : facets)
+                for (Position& p : f)
+                    for (int k = 0; k < 3; k++)
+                        p[k] = c.size[k] * p[k] + (far ? c.at[k] : 0);
+            writeTextFile(dir.file("m.obj"), objAfterFirst(line("%.17g %.17g %.17g", facets[0][0][0], facets[0][0][1], facets[0][0][2]), facets));
+            faces[far] = readBm3dFile(buildModel(dir, "m.obj").output).nface;
+        }
+        EXPECT_GT(faces[1], 150u);
+        EXPECT_EQ(faces[1], faces[0]);
+    }
+}
+
+// An axis without an origin keeps the rule it always had: a model less than a unit wide on it is built,
+// wherever its first vertex is
+TEST(ProjectedCoordinates, anAxisWithoutAnOriginAsksForNothingOfAModelLessThanAUnitWide) {
+    TempDir dir;
+    writeTextFile(dir.file("m.obj"), objAfterFirst("0 0 0", projectedWave(10, 0.5, {9000.5, 40000.25, 3})));
+    const Built built = buildModel(dir, "m.obj");
+    for (int k = 0; k < 3; k++)
+        EXPECT_EQ(built.result.origin[k], 0.0);
+}
+
+// A flat axis of a model with a stray first vertex is judged by the size of the model
+TEST(ProjectedCoordinates, aFlatAxisIsJudgedByTheSizeOfTheModel) {
+    TempDir dir;
+    auto facets = projectedWave(10, 1000, {0, 0, 0});
+    for (Facet& f : facets)
+        for (Position& p : f)
+            p[2] = 5 + p[0] / 500;  // 2 units high, where the step of a float is 0.001
+    writeTextFile(dir.file("flat.obj"), objAfterFirst("0 0 12000.5", facets));
+    EXPECT_EQ(buildModel(dir, "flat.obj").result.origin[2], 12000.0);
 }
 
 // A model near 0 is built to the byte as it always was: no origin, the same metadata text

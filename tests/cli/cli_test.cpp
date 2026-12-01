@@ -707,16 +707,6 @@ TEST_F(CliProgress, theHeartbeatAndTheProgressNeverMixInALine) {
     EXPECT_GE(lines(r.out).size(), progress.size() + 5) << "the heartbeat was not printed often: the test tests nothing";
 }
 
-TEST_F(CliProgress, theNumbersDoNotDependOnTheLocale) {
-    Folders f;
-    f.writeTriangle();
-    EnvVarGuard locale("LC_ALL", "de_DE.UTF-8");
-    const ProcessResult r = runBm3d({"--progress", f.input(), f.output()});
-    ASSERT_EQ(r.exitCode, 0) << r.output();
-    EXPECT_NE(r.out.find("bm3d: progress 1.0000 saving\n"), std::string::npos) << r.out;
-    EXPECT_EQ(r.out.find(','), std::string::npos) << r.out;
-}
-
 TEST_F(CliProgress, theOptionMayComeAnywhereAndTheHelpNamesIt) {
     Folders f;
     f.writeTriangle();

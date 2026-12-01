@@ -28,6 +28,9 @@ Models with projected coordinates are built, models that repeat a texture are bu
   the input error and a message that says the model is far from the first vertex or from the origin and
   that the model has to be moved, where it was a build failure (exit code 1) with a message about the
   options `-T` and `-G`. The check is made once, on the mesh as it is read, and not again at each level.
+  On an axis that has an origin it compares the step of the floats with the size of the model, also
+  where the model is less than a unit wide; on the others it is the check it was. An input of which
+  no triangle is left is told that its first vertex may be too far from it, when it has an origin.
   **A program that maps exit code 1 to a failure of the machine will see 2 for this input.**
 - **`build()` returns `BuildResult`.** The origin of the build, `double origin[3]`, in the units of the
   input: the position in the input is the position in the file plus it. It was `void`; a caller that
