@@ -20,7 +20,9 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread (`TexturedMode
   threads, the tiles that do not fit in memory are encoded and decoded on them, the texture files are decoded
   on them, and the nodes are compressed with corto on them when the file is saved. With one thread the
   program starts no other thread and does what it did, in the same order; with two, the thread that builds
-  works as well as the other, instead of waiting for it.
+  works as well as the other, instead of waiting for it. The reading of the mesh, the kd-tree of each level
+  and the writing of the file stay on the thread that called `build()`; with many threads they are what is
+  left of the time (0.8 s of the 5.6 s of `aukerman` with 8 threads).
 - **The same file whatever the number of threads.** Whatever changes the state the next work reads is done by
   the thread that called `build()`, in the order of the build with one thread: which tile of the pyramid the
   cache keeps and which it spills (the cache is asked for the tiles of a node in the order of the nodes, and
