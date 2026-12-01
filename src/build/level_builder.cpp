@@ -181,8 +181,8 @@ LevelBuilder::Job LevelBuilder::startNode(const Level &level, unsigned block) {
 	const std::shared_ptr<NodeWarnings> warnings = job.warnings;
 	if(!textures_) {
 		KDTreeSoup *input = level.input;
-		job.product = executor.submit([this, input, triangles = std::move(triangles), block]() mutable {
-			return makePlainNode(*input, triangles, block);
+		job.product = executor.submit([this, input, triangles = std::move(triangles), block, warnings]() mutable {
+			return makePlainNode(*input, triangles, block, warnings->sink());
 		});
 			return job;
 	}
@@ -191,7 +191,7 @@ LevelBuilder::Job LevelBuilder::startNode(const Level &level, unsigned block) {
 	const bool keepTriangles = level.keepTriangles;
 	job.planned = executor.submit([this, input, levelNumber, keepTriangles, triangles = std::move(triangles), block,
 	                               warnings]() mutable {
-		probe(NodeStage::Prepare, block);
+		probe(NodeStage::Prepare, block, warnings->sink());
 		const int count = int(triangles.size());
 		auto planned = std::make_shared<PlannedNode>();
 		{
@@ -233,8 +233,9 @@ bool LevelBuilder::askForTiles(Job &job) {
 		const ByteBudget::Hold hold = workers_.budget.reserve(tiles.workingBytes);
 		const std::vector<TaskHandle> after = tiles.tasks;
 		const unsigned block = job.block;
-		job.product = executor.submit([this, planned, tiles = std::move(tiles), hold, block]() mutable {
-			return composeTexturedNode(*planned, tiles, block);
+		const std::shared_ptr<NodeWarnings> warnings = job.warnings;
+		job.product = executor.submit([this, planned, tiles = std::move(tiles), hold, block, warnings]() mutable {
+			return composeTexturedNode(*planned, tiles, block, warnings->sink());
 		}, after);
 	} catch(...) {
 		job.failure = std::current_exception();
@@ -243,8 +244,9 @@ bool LevelBuilder::askForTiles(Job &job) {
 	return true;
 }
 
-LevelBuilder::NodeProduct LevelBuilder::makePlainNode(KDTreeSoup &input, std::vector<Triangle> &triangles, unsigned block) {
-	probe(NodeStage::Prepare, block);
+LevelBuilder::NodeProduct LevelBuilder::makePlainNode(KDTreeSoup &input, std::vector<Triangle> &triangles, unsigned block,
+                                                      const Logger &warnings) {
+	probe(NodeStage::Prepare, block, warnings);
 	SoupCopy copy(triangles);
 	Mesh mesh;
 	NodeProduct product;
@@ -276,7 +278,7 @@ LevelBuilder::NodeProduct LevelBuilder::makePlainNode(KDTreeSoup &input, std::ve
 
 	product.node = written->getNode(); //get node data before simplification
 
-	probe(NodeStage::Compose, block);
+	probe(NodeStage::Compose, block, warnings);
 	mesh.lockVertices();
 	mesh.quadricInit(); //needed only if Mesh::QUADRICS
 	product.error = mesh.simplify(ntriangles*scaling_, Mesh::QUADRICS);
@@ -284,8 +286,9 @@ LevelBuilder::NodeProduct LevelBuilder::makePlainNode(KDTreeSoup &input, std::ve
 	return product;
 }
 
-LevelBuilder::NodeProduct LevelBuilder::composeTexturedNode(PlannedNode &planned, TextureTiles &tiles, unsigned block) {
-	probe(NodeStage::Compose, block);
+LevelBuilder::NodeProduct LevelBuilder::composeTexturedNode(PlannedNode &planned, TextureTiles &tiles, unsigned block,
+                                                            const Logger &warnings) {
+	probe(NodeStage::Compose, block, warnings);
 	NodeProduct product;
 	product.textured = true;
 	product.triangles = planned.triangles;

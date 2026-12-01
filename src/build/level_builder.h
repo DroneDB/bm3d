@@ -75,9 +75,10 @@ public:
 	//the nodes up to it gave.
 	void buildLevel(KDTreeSoup &input, StreamSoup &output, int level, float textureScale, bool keepTriangles);
 
-	//For a test of the order of failures: called, on whichever thread runs it, at the start of each stage
-	//of each node with the cell of the node
-	using StageProbe = std::function<void(unsigned block, NodeStage stage)>;
+	//For a test of the order of warnings and failures: called, on whichever thread runs it, at the start of
+	//each stage of each node, with the cell of the node and where the warnings of the node go; what it
+	//throws is the failure of the node at that stage
+	using StageProbe = std::function<void(unsigned block, NodeStage stage, const Logger &warnings)>;
 	void setStageProbe(const StageProbe &probe) { probe_ = probe; }
 
 private:
@@ -88,8 +89,8 @@ private:
 
 	Job startNode(const Level &level, unsigned block);
 	std::shared_ptr<PlannedNode> prepareTexturedNode(const Level &level, std::vector<Triangle> &triangles, unsigned block, const Logger &warnings);
-	NodeProduct composeTexturedNode(PlannedNode &planned, TextureTiles &tiles, unsigned block);
-	NodeProduct makePlainNode(KDTreeSoup &input, std::vector<Triangle> &triangles, unsigned block);
+	NodeProduct composeTexturedNode(PlannedNode &planned, TextureTiles &tiles, unsigned block, const Logger &warnings);
+	NodeProduct makePlainNode(KDTreeSoup &input, std::vector<Triangle> &triangles, unsigned block, const Logger &warnings);
 	//Asks the cache for the tiles of the texture of a node and starts the task that makes the node; false
 	//when that fails, the failure being the node's
 	bool askForTiles(Job &job);
@@ -97,9 +98,9 @@ private:
 	void commitNode(const Level &level, Job &job);
 	//moves the serialized node to a chunk of the graph and returns its index
 	uint32_t storeChunk(const std::vector<unsigned char> &serialized);
-	void probe(NodeStage stage, unsigned block) const {
+	void probe(NodeStage stage, unsigned block, const Logger &warnings) const {
 		if(probe_)
-			probe_(block, stage);
+			probe_(block, stage, warnings);
 	}
 
 	ModelDag &dag_;

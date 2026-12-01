@@ -89,7 +89,10 @@ a thread, so that the builder simplifies the nodes of a level on several threads
 write flag a collapse cleared (`WV`), the temporary quadrics and the parameters of the textured collapse
 (`TDp`, `TDp3`, `Params`), the counters of the failures (`FailStat`), the mark of the heap elements that
 are out of date (`GlobalMark`), the text of `Info`, the error threshold of a quadric (`RelativeErrorThr`),
-the statistics of `RectPacker` and the index of a texture coordinate that has none. Each starts as the
+the statistics of `RectPacker`, the index of a texture coordinate that has none and the counter that hands
+out the user bits of the flags of vertices, faces, edges, half edges and tetrahedra (`FirstUnusedBitFlag`:
+the update of the borders of a face takes a bit for the time it runs, and two threads give the bits back in
+another order than the counter takes, which leaves it wrong and the flags of a mesh with it). Each starts as the
 static did, and the order of the collapses reads none of them, so the output is the one of one thread. The
 serial number of `0008` stays shared (an atomic): only the order of the numbers one simplification takes counts.
 

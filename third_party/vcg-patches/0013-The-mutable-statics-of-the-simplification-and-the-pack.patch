@@ -8,22 +8,32 @@ it cleared (WV), the temporary quadrics of the textured collapse (TDp, TDp3) and
 (Params), the counters of the failures (FailStat) and the mark that tells a heap element that is out
 of date (GlobalMark), the text Info builds, the relative error of the minimum of a quadric
 (RelativeErrorThr), the statistics of the rectangle packer, and the index of a texture coordinate that
-has none. With one thread they are the state of the one simplification that runs; with several, two
-simplifications write to the same vector and the same pointer, and the builder fails. Each is now
-thread_local, so a thread has the state of the simplification it runs and no thread sees another's.
-A thread's state starts as the static's did (the pointers are null, the counters 0), which is what a
-simplification needs: the marks are compared with the marks of the same simplification only, so
-that where they start changes nothing, and the order of the heap, which does not read them, is the
-same as with one thread. The serial number of the heap (LocalOptimization::NextSerial) stays shared:
-it is atomic, and only the order of the numbers one simplification takes counts.
+has none. The user bits of the flags of the vertices, faces, edges, half edges and tetrahedra are
+handed out from a counter that is a static too (FirstUnusedBitFlag), and the update of the borders
+of a face takes one from it for the time it runs: with several threads two of them take bits and give
+them back in another order than the counter wants, which refuses the second and leaves it where it was,
+and the flags of a mesh are wrong. With one thread they are the state of the one simplification that
+runs; with several, two simplifications write to the same vector and the same pointer, and the builder
+fails or writes another file. Each is now thread_local, so a thread has the state of the simplification
+it runs and no thread sees another's. A thread's state starts as the static's did (the pointers are
+null, the counters 0, the first free bit USER0), which is what a simplification needs: the marks are
+compared with the marks of the same simplification only, so that where they start changes nothing,
+and the order of the heap, which does not read them, is the same as with one thread. The serial
+number of the heap (LocalOptimization::NextSerial) stays shared: it is atomic, and only the order
+of the numbers one simplification takes counts.
 ---
  .../algorithms/local_optimization/tri_edge_collapse.h    | 16 ++++++++--------
  .../local_optimization/tri_edge_collapse_quadric.h       |  2 +-
  .../local_optimization/tri_edge_collapse_quadric_tex.h   |  8 ++++----
+ vcg/connectors/hedge.h                                   |  2 +-
  vcg/math/quadric.h                                       |  2 +-
+ vcg/simplex/edge/base.h                                  |  2 +-
+ vcg/simplex/face/base.h                                  |  2 +-
+ vcg/simplex/tetrahedron/base.h                           |  2 +-
+ vcg/simplex/vertex/base.h                                |  2 +-
  vcg/space/rect_packer.h                                  |  2 +-
  vcg/space/texcoord2.h                                    |  2 +-
- 6 files changed, 16 insertions(+), 16 deletions(-)
+ 11 files changed, 21 insertions(+), 21 deletions(-)
 
 diff --git a/vcg/complex/algorithms/local_optimization/tri_edge_collapse.h b/vcg/complex/algorithms/local_optimization/tri_edge_collapse.h
 index 0a4a869..f2e60ca 100644
@@ -110,6 +120,19 @@ index 4537d35..90777f8 100644
  
        // Final Clean up after the end of the simplification process
      static void Finalize(TriMeshType &m,HeapType & /*h_ret*/, BaseParameterClass *_pp)
+diff --git a/vcg/connectors/hedge.h b/vcg/connectors/hedge.h
+index 48f72a3..5e028cd 100644
+--- a/vcg/connectors/hedge.h
++++ b/vcg/connectors/hedge.h
+@@ -141,7 +141,7 @@ public:
+ 	///  Return the first bit that is not still used
+ 	static int &FirstUnusedBitFlag()
+ 	{
+-	  static int b =USER0;
++	  static thread_local int b =USER0;
+ 	  return b;
+ 	}
+ 
 diff --git a/vcg/math/quadric.h b/vcg/math/quadric.h
 index 1890d93..a2af91d 100644
 --- a/vcg/math/quadric.h
@@ -123,6 +146,58 @@ index 1890d93..a2af91d 100644
      return _err;
    }
    
+diff --git a/vcg/simplex/edge/base.h b/vcg/simplex/edge/base.h
+index 8f9a71b..6aa2cfe 100644
+--- a/vcg/simplex/edge/base.h
++++ b/vcg/simplex/edge/base.h
+@@ -142,7 +142,7 @@ public:
+ 	///  Return the first bit that is not still used
+ 	static int &FirstUnusedBitFlag()
+ 	{
+-	  static int b =USER0;
++	  static thread_local int b =USER0;
+ 	  return b;
+ 	}
+ 
+diff --git a/vcg/simplex/face/base.h b/vcg/simplex/face/base.h
+index 639d075..e661c2d 100644
+--- a/vcg/simplex/face/base.h
++++ b/vcg/simplex/face/base.h
+@@ -203,7 +203,7 @@ public:
+     ///  Return the first bit that is not still used
+     static int &FirstUnusedBitFlag()
+     {
+-      static int b =USER0;
++      static thread_local int b =USER0;
+       return b;
+     }
+ 
+diff --git a/vcg/simplex/tetrahedron/base.h b/vcg/simplex/tetrahedron/base.h
+index 364cd85..09b1090 100644
+--- a/vcg/simplex/tetrahedron/base.h
++++ b/vcg/simplex/tetrahedron/base.h
+@@ -175,7 +175,7 @@ public:
+ 	///  Return the first bit that is not still used
+ 	static int &FirstUnusedBitFlag()
+ 	{
+-	  static int b =USER0;
++	  static thread_local int b =USER0;
+ 	  return b;
+ 	}
+ 
+diff --git a/vcg/simplex/vertex/base.h b/vcg/simplex/vertex/base.h
+index b12b064..bfc92cf 100644
+--- a/vcg/simplex/vertex/base.h
++++ b/vcg/simplex/vertex/base.h
+@@ -114,7 +114,7 @@ public:
+ 	///  Return the first bit that is not still used
+ 	static int &FirstUnusedBitFlag()
+ 	{
+-	  static int b =USER0;
++	  static thread_local int b =USER0;
+ 	  return b;
+ 	}
+ 
 diff --git a/vcg/space/rect_packer.h b/vcg/space/rect_packer.h
 index e145bdf..7cc2a58 100644
 --- a/vcg/space/rect_packer.h

@@ -203,7 +203,7 @@ public:
     ///  Return the first bit that is not still used
     static int &FirstUnusedBitFlag()
     {
-      static int b =USER0;
+      static thread_local int b =USER0;
       return b;
     }
 

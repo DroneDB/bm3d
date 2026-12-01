@@ -1,0 +1,166 @@
+// Copyright (C) 2026 Digipa
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The tiles of the texture pyramid that do not fit in memory are spilled to the scratch file and read
+// back. What a tile holds when it is read back is what was written (a JPEG of it, for an opaque tile),
+// not the pixels it had, and which tile is spilled depends on the order the tiles were asked for in: the
+// pixels the builder reads are the same whatever the number of threads that encode, decode and
+// make the levels smaller, and the build does not stop when one thread has to wait for work behind it.
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "build/texpyramid.h"
+#include "common/ordered_executor.h"
+#include "io/image/image.h"
+#include "temp_dir.h"
+
+namespace {
+
+using namespace bm3d::detail;
+using bm3dtest::TempDir;
+
+constexpr int kWidth = 2600;  // 3 x 3 tiles of 1024, the ones at the edges smaller
+constexpr int kHeight = 2300;
+
+std::vector<uint32_t> pixelsOf(const Image& image) {
+    std::vector<uint32_t> pixels;
+    for (int y = 0; y < image.height(); y++)
+        pixels.insert(pixels.end(), image.scanLine(y), image.scanLine(y) + image.width());
+    return pixels;
+}
+
+// A picture that a JPEG does not keep as it is, with an alpha of 255 or one that cuts out a diagonal
+Image picture(bool cutout) {
+    Image image(kWidth, kHeight);
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++) {
+            const unsigned alpha = cutout && ((x + y) / 97) % 3 == 0 ? 0 : 255;
+            image.scanLine(y)[x] = Image::rgba((x * 7 + y * 3) % 256, (x ^ y) % 256, (x * y / 50) % 256, alpha);
+        }
+    return image;
+}
+
+// The rectangles read from the atlas, which cross the tiles
+struct Reads {
+    std::vector<uint32_t> whole, middle, corner, level1;
+};
+
+// Spills every tile (a cache that holds none), on `threads` threads, and reads what the builder reads
+Reads readSpilled(const Image& texture, int threads) {
+    TempDir dir;
+    TexAtlas atlas;
+    atlas.cache_max = 1;
+    atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
+    OrderedExecutor executor(threads);
+    ByteBudget budget(executor, uint64_t(64) << 20);
+    atlas.executor = &executor;
+    atlas.budget = &budget;
+    std::vector<Image> textures = {texture};
+    atlas.addTextures(textures);
+    EXPECT_TRUE(atlas.ram.empty()) << "every tile is spilled";
+
+    Reads reads;
+    reads.whole = pixelsOf(atlas.read(0, 0, 0, 0, kWidth, kHeight));
+    reads.middle = pixelsOf(atlas.read(0, 0, 900, 700, 1200, 900));
+    reads.corner = pixelsOf(atlas.read(0, 0, kWidth - 300, kHeight - 200, 300, 200));
+    // the next level is made from the tiles read back, and spilled in its turn
+    atlas.buildLevel(1, 0.5f);
+    reads.level1 = pixelsOf(atlas.read(0, 1, 0, 0, atlas.width(0, 1), atlas.height(0, 1)));
+    EXPECT_TRUE(atlas.ram.empty());
+    return reads;
+}
+
+TEST(TextureSpill, anOpaqueTileComesBackAsTheJpegThatWasWrittenAndNotAsItWas) {
+    const Image texture = picture(false);
+    const Reads reads = readSpilled(texture, 1);
+    // the pyramid keeps a texture bottom row first
+    const std::vector<uint32_t> original = pixelsOf(texture.mirrored());
+    ASSERT_EQ(reads.whole.size(), original.size());
+    EXPECT_NE(reads.whole, original) << "a JPEG is not lossless: the pixels are those it decodes to";
+    size_t close = 0;
+    for (size_t i = 0; i < original.size(); i++)
+        close += (original[i] >> 24) == (reads.whole[i] >> 24) ? 1 : 0;
+    EXPECT_EQ(close, original.size()) << "opaque stays opaque";
+}
+
+TEST(TextureSpill, aTileWithAnAlphaComesBackAsItWas) {
+    const Image texture = picture(true);
+    const Reads reads = readSpilled(texture, 1);
+    EXPECT_EQ(reads.whole, pixelsOf(texture.mirrored()));
+}
+
+TEST(TextureSpill, thePixelsReadAreTheSameWhateverTheNumberOfThreads) {
+    for (bool cutout : {false, true}) {
+        const Image texture = picture(cutout);
+        const Reads serial = readSpilled(texture, 1);
+        // 2 threads is one worker, behind which the caller waits: the spills, the reads back and the
+        // smaller level are a chain of tasks that each wait for the one before
+        for (int threads : {2, 3, 8, 16}) {
+            const Reads parallel = readSpilled(texture, threads);
+            EXPECT_EQ(parallel.whole, serial.whole) << threads << " threads, cutout " << cutout;
+            EXPECT_EQ(parallel.middle, serial.middle) << threads << " threads, cutout " << cutout;
+            EXPECT_EQ(parallel.corner, serial.corner) << threads << " threads, cutout " << cutout;
+            EXPECT_EQ(parallel.level1, serial.level1) << threads << " threads, cutout " << cutout;
+        }
+    }
+}
+
+TEST(TextureSpill, aTileSpilledAndReadBackSeveralTimesIsReadBackFromTheSameBytes) {
+    // a tile read back and evicted again is not written a second time: what a read gives does not
+    // change from one read to the next
+    const Image texture = picture(false);
+    TempDir dir;
+    TexAtlas atlas;
+    atlas.cache_max = 1;
+    atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
+    OrderedExecutor executor(4);
+    atlas.executor = &executor;
+    std::vector<Image> textures = {texture};
+    atlas.addTextures(textures);
+    const std::vector<uint32_t> first = pixelsOf(atlas.read(0, 0, 100, 100, 1500, 1500));
+    for (int i = 0; i < 5; i++)
+        EXPECT_EQ(pixelsOf(atlas.read(0, 0, 100, 100, 1500, 1500)), first);
+}
+
+TEST(TextureSpill, aTileThatIsStillInMemoryIsReadAsItWasWhenItIsSpilledLater) {
+    // a cache that holds some tiles: those it holds are read as they were, the ones it spilled as the JPEG
+    // of them, and which is which is decided by the order of the reads, whichever thread ends first
+    const Image texture = picture(false);
+    std::vector<std::vector<uint32_t>> seen;
+    for (int threads : {1, 2, 16}) {
+        TempDir dir;
+        TexAtlas atlas;
+        atlas.cache_max = uint64_t(4) * 1024 * 1024 * 3;  // three tiles
+        atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
+        OrderedExecutor executor(threads);
+        ByteBudget budget(executor, uint64_t(64) << 20);
+        atlas.executor = &executor;
+        atlas.budget = &budget;
+        std::vector<Image> textures = {texture};
+        atlas.addTextures(textures);
+        std::vector<uint32_t> all;
+        for (int round = 0; round < 3; round++) {
+            const std::vector<uint32_t> part = pixelsOf(atlas.read(0, 0, round * 300, round * 200, 1300, 1100));
+            all.insert(all.end(), part.begin(), part.end());
+        }
+        seen.push_back(all);
+    }
+    EXPECT_EQ(seen[1], seen[0]);
+    EXPECT_EQ(seen[2], seen[0]);
+    // and the cache really held some tiles: what was read is neither all original nor all spilled
+    const std::vector<uint32_t> original = pixelsOf(texture.mirrored());
+    size_t same = 0;
+    const std::vector<uint32_t> first = std::vector<uint32_t>(seen[0].begin(), seen[0].begin() + 1300 * 1100);
+    for (int y = 0; y < 1100; y++)
+        for (int x = 0; x < 1300; x++)
+            same += first[size_t(y) * 1300 + size_t(x)] == original[size_t(y) * kWidth + size_t(x)] ? 1 : 0;
+    EXPECT_GT(same, 0u);
+    EXPECT_LT(same, size_t(1300) * 1100);
+}
+
+}  // namespace

@@ -69,8 +69,7 @@ public:
 
 	//A profile when BM3D_PROFILE is 1, null otherwise
 	static std::unique_ptr<BuildProfile> fromEnvironment() {
-		const char *text = std::getenv("BM3D_PROFILE");
-		return text && std::strcmp(text, "1") == 0 ? std::unique_ptr<BuildProfile>(new BuildProfile) : nullptr;
+		return environmentIsOne("BM3D_PROFILE") ? std::unique_ptr<BuildProfile>(new BuildProfile) : nullptr;
 	}
 
 	//Safe to call from any thread
@@ -102,6 +101,21 @@ public:
 
 private:
 	BuildProfile() { reset(); }
+
+	static bool environmentIsOne(const char *name) {
+#ifdef _WIN32
+		//getenv is flagged as unsafe by MSVC, and its thread safety is not needed here
+		char *value = nullptr;
+		size_t size = 0;
+		const bool found = _dupenv_s(&value, &size, name) == 0 && value != nullptr;
+		const bool one = found && std::strcmp(value, "1") == 0;
+		std::free(value);
+		return one;
+#else
+		const char *value = std::getenv(name);
+		return value && std::strcmp(value, "1") == 0;
+#endif
+	}
 
 	std::atomic<int64_t> nanoseconds_[int(ProfilePhase::Count)];
 	std::atomic<int64_t> entered_[int(ProfilePhase::Count)];

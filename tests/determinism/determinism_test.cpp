@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,10 @@ namespace {
 
 using namespace bm3dtest;
 
-constexpr int kBuilds = 3;                // builds of each model at each thread count
+constexpr int kBuilds = 2;                // builds of each model at each thread count
+// The thread counts: one (no thread is started), two (one worker, and the caller helps), the usual few, and
+// more than the nodes of a level
+const std::vector<int> kThreadCounts = {1, 2, 4, 16};
 
 std::vector<uint8_t> readAll(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
@@ -43,10 +47,8 @@ struct Built {
     std::string contentHash;
 };
 
-// The files of one model built with each thread count
-struct Builds {
-    std::vector<Built> threads1, threads4;
-};
+// The files of one model built with each thread count, each built kBuilds times
+using Builds = std::map<int, std::vector<Built>>;
 
 Built build(const TempDir& dir, const std::string& input, int threads, int run) {
     const fs::path out = dir.file("out-" + std::to_string(threads) + "-" + std::to_string(run) + ".bm3d");
@@ -57,10 +59,9 @@ Built build(const TempDir& dir, const std::string& input, int threads, int run) 
 
 Builds buildTwice(const TempDir& dir, const std::string& input) {
     Builds b;
-    for (int run = 0; run < kBuilds; run++) {
-        b.threads1.push_back(build(dir, input, 1, run));
-        b.threads4.push_back(build(dir, input, 4, run));
-    }
+    for (int run = 0; run < kBuilds; run++)
+        for (int threads : kThreadCounts)
+            b[threads].push_back(build(dir, input, threads, run));
     return b;
 }
 
@@ -80,17 +81,20 @@ void expectSameFile(const Built& a, const Built& b, const std::string& what) {
 }
 
 void expectDeterministic(const Builds& b) {
-    ASSERT_FALSE(b.threads1.front().bytes.empty());
-    EXPECT_EQ(b.threads1[0].contentHash.size(), 64u);
-    for (int run = 1; run < kBuilds; run++) {
-        expectSameFile(b.threads1[0], b.threads1[run], "--threads 1, build " + std::to_string(run + 1));
-        expectSameFile(b.threads4[0], b.threads4[run], "--threads 4, build " + std::to_string(run + 1));
-    }
+    ASSERT_FALSE(b.at(1).front().bytes.empty());
+    EXPECT_EQ(b.at(1)[0].contentHash.size(), 64u);
+    for (const auto& [threads, builds] : b)
+        for (int run = 1; run < kBuilds; run++)
+            expectSameFile(builds[0], builds[size_t(run)], "--threads " + std::to_string(threads) + ", build " + std::to_string(run + 1));
     // The output does not depend on the number of threads either: the nodes are built in the
-    // same order, and their textures are written in that order, whichever thread encodes them.
+    // same order, and the work of the threads is taken in that order, whichever thread ends first.
     // The metadata block records the threads, so the bytes differ there and nowhere else.
-    EXPECT_EQ(b.threads1[0].contentHash, b.threads4[0].contentHash) << "--threads 1 against --threads 4";
-    EXPECT_NE(b.threads1[0].bytes, b.threads4[0].bytes) << "the metadata names the threads";
+    for (int threads : kThreadCounts) {
+        if (threads == 1)
+            continue;
+        EXPECT_EQ(b.at(1)[0].contentHash, b.at(threads)[0].contentHash) << "--threads 1 against --threads " << threads;
+        EXPECT_NE(b.at(1)[0].bytes, b.at(threads)[0].bytes) << "the metadata names the threads";
+    }
 }
 
 // The last node of the table is not a node: it ends the table, and the leaves link to it. All it

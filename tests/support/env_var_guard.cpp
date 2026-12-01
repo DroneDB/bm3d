@@ -47,6 +47,10 @@ EnvVarGuard::EnvVarGuard(std::string name, const std::string& value)
     setVariable(name_, value.c_str());
 }
 
+EnvVarGuard::EnvVarGuard(std::string name) : name_(std::move(name)), previous_(readEnvironmentVariable(name_)) {
+    setVariable(name_, nullptr);
+}
+
 EnvVarGuard::~EnvVarGuard() {
     setVariable(name_, previous_ ? previous_->c_str() : nullptr);
 }

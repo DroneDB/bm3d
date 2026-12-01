@@ -16,6 +16,8 @@ std::optional<std::string> readEnvironmentVariable(const std::string& name);
 class EnvVarGuard {
 public:
     EnvVarGuard(std::string name, const std::string& value);
+    // Removes the variable for its lifetime
+    explicit EnvVarGuard(std::string name);
     ~EnvVarGuard();
 
     EnvVarGuard(const EnvVarGuard&) = delete;

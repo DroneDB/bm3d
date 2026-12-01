@@ -90,6 +90,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/input_origin_test.cpp
     unit/input_reader_test.cpp
     unit/json_object_test.cpp
+    unit/level_builder_test.cpp
     unit/mesh_loader_registry_test.cpp
     unit/metadata_test.cpp
     unit/node_texture_store_test.cpp
@@ -99,7 +100,9 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/scratch_errors_test.cpp
     unit/sha256_test.cpp
     unit/simplification_test.cpp
+    unit/simplification_threads_test.cpp
     unit/texel_blanking_test.cpp
+    unit/texture_spill_test.cpp
     unit/texture_tiling_test.cpp
     unit/tiled_weight_test.cpp
     unit/tone_map_test.cpp
@@ -131,7 +134,10 @@ add_dependencies(bm3d_cli_tests bm3d)
 target_compile_definitions(bm3d_cli_tests PRIVATE "BM3D_TEST_EXE=\"$<TARGET_FILE:bm3d>\"")
 
 bm3d_add_tests(bm3d_determinism_tests determinism
-    determinism/determinism_test.cpp)
+    determinism/determinism_test.cpp
+    determinism/spill_test.cpp)
+# The tests that make the builder spill run it in the process, with the memory they give it
+target_link_libraries(bm3d_determinism_tests PRIVATE bm3d_corto bm3d_vcg)
 # Each build is a run of the program, as in the cli tests, so that no state is shared between them
 add_dependencies(bm3d_determinism_tests bm3d)
 target_compile_definitions(bm3d_determinism_tests PRIVATE "BM3D_TEST_EXE=\"$<TARGET_FILE:bm3d>\"")

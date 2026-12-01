@@ -6,6 +6,8 @@
 
 #include "model_saver.h"
 
+#include <memory>
+
 #include "../common/error.h"
 #include "../common/ordered_executor.h"
 #include "../format/bm3d_writer.h"
@@ -80,7 +82,8 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 		if(patches[nodes[i].first_patch].node == sink)
 			leafErrors.push_back(i < nroots ? nodes[i].shortEdge : nodes[i].error);
 	const float step = coordinateStep(compression_.errorQ, nodes[0].error, leafErrors);
-	const NodeCompressor compressor(dag.layout(), compression_, coordinateExponent(step));
+	//held by the tasks too: a save that fails leaves some of them running while the function is left
+	const auto compressor = std::make_shared<const NodeCompressor>(dag.layout(), compression_, coordinateExponent(step));
 
 	Bm3dWriter writer(filename, dag.layout(), {sink, static_cast<uint32_t>(patches.size()), static_cast<uint32_t>(textures.count())});
 
@@ -110,9 +113,9 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 		std::vector<unsigned char> chunk(memory, memory + chunkBytes);
 		std::vector<PatchRecord> nodePatches(patches.begin() + node.first_patch, patches.begin() + nodes[i + 1].first_patch);
 		const ByteBudget::Hold hold = workers_.budget.reserve(2 * uint64_t(chunkBytes));
-		compressed.push(executor.submit([&compressor, node, i, hold, chunk = std::move(chunk), nodePatches = std::move(nodePatches),
+		compressed.push(executor.submit([compressor, node, i, hold, chunk = std::move(chunk), nodePatches = std::move(nodePatches),
 		                                 patchEnds = std::move(patchEnds)]() mutable {
-			return compressNode(compressor, node, i, chunk, nodePatches, patchEnds);
+			return compressNode(*compressor, node, i, chunk, nodePatches, patchEnds);
 		}));
 		compressed.commitReady();
 	}

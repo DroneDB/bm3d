@@ -59,6 +59,12 @@ public:
 	//Error when the input holds no valid geometry.
 	void build(KDTreeSoup &tree, StreamSoup &stream);
 
+	//The threads and the memory budget of the build
+	const BuildWorkers &workers() const { return workers_; }
+
+	//For a test of the order of warnings and failures (see LevelBuilder::setStageProbe)
+	void setStageProbe(const LevelBuilder::StageProbe &probe) { levels_.setStageProbe(probe); }
+
 	//Writes the model to the file `output`, under another name until it is complete, with the
 	//metadata block
 	void save(const std::string &output, const std::string &metadata);
