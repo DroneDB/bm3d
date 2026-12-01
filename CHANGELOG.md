@@ -2,6 +2,42 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
+## 1.4.0
+
+The texture of a node is written right after the payload of the node, and the viewer reads the two with one request. The model is the same: the payloads, the textures, their numbers and the index records are the same bytes as 1.3.0 writes for the same input, in another order, so the file has the same size. **The content hash of the files of this version differs from the one of 1.3.0 for every model that has textures and more than one node** (the golden files `terrain` and `tiles`; the other nine, the models without textures and with one node, keep their hash).
+
+- **Each texture follows its node in the file.** Before, the file held every payload and then every texture, so
+  that a viewer needed two Range requests for a node, one for the geometry and one for the texture, and the two
+  could be far apart. Now the writer puts the texture of a node at the first multiple of 8 after the payload of
+  the node. A texture that several nodes name follows the first of them in the file, and a texture that no node
+  names comes after the last node. The texture numbers do not follow the order of the nodes (the graph is
+  turned round before it is saved), so the writer is given a texture by its number
+  (`Bm3dWriter::addTexture(id, ...)`), puts it where the file is, and checks in `finish()` that every number was
+  added once; the saver reads each texture back from its scratch file when its node is written, one at a time,
+  so that the bytes it holds do not grow with the number of nodes in flight. The nodes are still compressed on
+  the threads and committed in the order of the graph, so the file is the same with any number of threads
+  (checked with 1, 8 and 30). `docs/FORMAT.md` sections 2, 9 and 12 describe the order, as what this writer does:
+  a reader still does not assume a layout.
+- **Why the content hash changes, and what does not.** The hash covers every byte but the metadata, the order of
+  the items included (`docs/FORMAT.md`, section 9). The format version is still 1, the header and the index
+  have the same layout and the same size, and only the offsets in them differ. `scripts/dump.py chunks OLD NEW`
+  shows that two files hold the same payloads and textures (the multiset of chunks, and each payload and each
+  texture by its number) and the same node and patch tables but for the offsets, and `scripts/dump.py layout FILE`
+  whether a file has each texture after its node. A model of 1.3.0 is not rebuilt: its file is valid and the
+  viewers read it as before.
+- **Measured** on `aukerman` (806 nodes, 806 textures) and `TexturedModel` (4910 and 4910) against the build of
+  1.3.0, with 1, 8 and 30 threads: the payloads and the textures are the same chunks (each payload and each
+  texture, by its number, is the same bytes), the file has the same size (51 245 943 and 356 635 232 bytes; the
+  metadata has the number of threads), the content hash is the same with 1, 8 and 30 threads, and the
+  time and the peak memory of the build are those of 1.3.0 (`aukerman`, 8 threads, three runs each:
+  5.8 to 6.1 s and 1.87 GB with 1.3.0, 5.7 to 8.0 s and 1.88 GB with this one, on a machine that other work shared).
+- **Old files keep working in both directions.** The viewer of 1.1.3 opens the files of this version (its tests
+  and its browser tests pass with the new fixtures), because the index says where each texture is. The viewer of
+  this version reads the files of 1.0.0 to 1.3.0 with two requests for a node, as before.
+- A node whose texture follows its payload in the file (files written by bm3d 1.4.0 and later) is read with one Range request instead of two. Files written by earlier versions are read as before, and a model stored in the cache by an earlier viewer is still served without a request for a node.
+- The range requests for nodes that are open at the same time on one WebGL context are limited to 6. A node takes one or two of them, the node with the largest error goes first, a request that is made again counts, and the requests of a node that is dropped before it arrives are stopped. More than one node is started in one update of the cache, as many as the free requests allow.
+- New option `fade` (milliseconds, default 0): nodes appear with screen-door dithering with the 8 x 8 Bayer matrix, with no hole while one appears, for the material of the viewer and for every built-in three.js material of the application (a `ShaderMaterial` draws as without a fade). `onUpdate` is called for each frame while a fade lasts; `model.fade` and `model.fading` are new. With `fade` 0 the viewer draws exactly as before.
+
 ## 1.3.0
 
 The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them, and the file of 1.2.0: the content hash is the one of 1.2.0 for the models it was checked on (`bush`, `P2020572`, `aukerman` and `monolith2` with 1, 2, 4, 16 and 30 threads; `market-field`, `TexturedModel` and `waterbury`, which spill their textures to disk, with 2, 8 and 30; `OfficePlan`, which repeats its textures, with 8 and 30), and two builds with the same number of threads write the same bytes. Only the version in the generator of the metadata block differs from 1.2.0.
