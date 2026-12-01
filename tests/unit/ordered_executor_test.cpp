@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -274,6 +275,65 @@ TEST(OrderedExecutor, theDestructorJoinsWhileTasksThrow) {
     }
 }
 
+TEST(OrderedExecutor, aTaskThatNeverRanLetsGoOfWhatItCapturedAndSoDoTheTasksThatWaitForIt) {
+    for (bool keepHandles : {true, false}) {
+        std::vector<std::weak_ptr<int>> captured;
+        std::vector<TaskHandle> kept;
+        OrderedExecutor executor(2);
+        ByteBudget budget(executor, 1000);
+        std::atomic<bool> running{false};
+        // the worker is busy until after the shutdown has begun, so that nothing behind it runs
+        executor.submit([&] {
+            running = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return 0;
+        });
+        while (!running)
+            std::this_thread::yield();
+        // two tasks that could run and did not, each with a chain of tasks that wait for it, and one that waits for both
+        TaskResult<int> ends[2];
+        for (TaskResult<int>& end : ends) {
+            for (int i = 0; i < 4; i++) {
+                const auto value = std::make_shared<int>(i);
+                captured.push_back(value);
+                const ByteBudget::Hold hold = budget.reserve(10);
+                const TaskResult<int> before = end;
+                end = executor.submit([value, hold, before] { return *value; }, {before});
+                if (keepHandles)
+                    kept.push_back(end);
+            }
+        }
+        const auto last = std::make_shared<int>(9);
+        captured.push_back(last);
+        executor.submit([last] { return *last; }, {ends[0], ends[1]});
+        EXPECT_EQ(budget.inUse(), 80u);
+        executor.shutdown();
+        ends[0] = ends[1] = TaskResult<int>();
+        for (size_t i = 0; i < captured.size(); i++)
+            EXPECT_EQ(captured[i].use_count(), i + 1 == captured.size() ? 1 : 0) << "task " << i << ", handles kept " << keepHandles;
+        EXPECT_EQ(budget.inUse(), 0u);
+        for (const TaskHandle& handle : kept)
+            EXPECT_FALSE(handle.isDone());
+    }
+}
+
+TEST(OrderedExecutor, aLongChainOfTasksThatNeverRanIsLetGoOf) {
+    OrderedExecutor executor(2);
+    std::atomic<bool> running{false};
+    executor.submit([&] {
+        running = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return 0;
+    });
+    while (!running)
+        std::this_thread::yield();
+    TaskResult<int> end;
+    for (int i = 0; i < 50000; i++)
+        end = executor.submit([] { return 0; }, {end});
+    executor.shutdown();
+    EXPECT_FALSE(end.isDone());
+}
+
 TEST(OrderedExecutor, shutdownIsIdempotentAndTheExecutorWorksInlineAfterIt) {
     OrderedExecutor executor(3);
     executor.shutdown();
@@ -331,6 +391,23 @@ TEST(OrderedResults, commitReadyStopsAtTheFirstResultThatIsNotDone) {
     mutex.unlock();
     results.commitAll();
     EXPECT_EQ(committed, (std::vector<int>{1, 2}));
+}
+
+TEST(OrderedResults, makingRoomCommitsTheOldestUntilTheRestFitOrNoneIsLeft) {
+    for (int threads : {1, 3}) {
+        OrderedExecutor executor(threads);
+        std::vector<int> committed;
+        OrderedResults<int> results(executor, [&](const int& value) { committed.push_back(value); });
+        for (int i = 0; i < 5; i++)
+            results.push(executor.submit([i] { return i; }), uint64_t(10 + i));
+        EXPECT_EQ(results.bytes(), 60u);
+        results.makeRoom([](uint64_t bytes) { return bytes <= 39; });
+        EXPECT_EQ(committed, (std::vector<int>{0, 1}));
+        EXPECT_EQ(results.bytes(), 39u);
+        results.makeRoom([](uint64_t) { return false; });
+        EXPECT_EQ(committed.size(), 5u) << "what never fits is admitted when nothing is pending";
+        EXPECT_EQ(results.bytes(), 0u);
+    }
 }
 
 TEST(OrderedResults, theFirstFailureInTheOrderIsThrownAtItsTurnAndTheOthersAreDropped) {
@@ -434,6 +511,63 @@ TEST(ByteBudget, aReservationLargerThanTheBudgetIsGrantedWhenNothingIsHeld) {
     EXPECT_EQ(budget.inUse(), 1000u);
     releaser.join();
     executor.wait(holder);
+}
+
+TEST(ByteBudget, aReservationDoesNotWaitForWhatTheCallingThreadKeepsForTheTaskItPrepares) {
+    OrderedExecutor executor(2);
+    ByteBudget budget(executor, 100);
+    const ByteBudget::Hold canvas = budget.reserve(500);
+    const ByteBudget::Own own(budget, 500);
+    {
+        const ByteBudget::Hold part = budget.reserve(40);
+        const ByteBudget::Own ownPart(budget, 40);
+        EXPECT_EQ(budget.inUse(), 540u);
+        // it waits for what a task holds, all the same
+        std::atomic<bool> done{false};
+        ByteBudget::Hold busy = budget.reserve(10);
+        executor.submit([busy, &done] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            done = true;
+            return 0;
+        });
+        busy.reset();
+        const ByteBudget::Hold more = budget.reserve(5);
+        EXPECT_TRUE(done);
+    }
+    EXPECT_EQ(budget.inUse(), 500u);
+}
+
+TEST(ByteBudget, aBudgetThatIsLoweredIsItselfAgainAfterwards) {
+    OrderedExecutor executor(1);
+    ByteBudget budget(executor, 100);
+    {
+        const ByteBudget::Lowered lowered(budget, 30);
+        EXPECT_EQ(budget.limit(), 30u);
+        const ByteBudget::Lowered notRaised(budget, 70);
+        EXPECT_EQ(budget.limit(), 30u);
+    }
+    EXPECT_EQ(budget.limit(), 100u);
+}
+
+TEST(ByteBudget, theHoldsOfTasksThatAreStillRunningMayOutliveIt) {
+    OrderedExecutor executor(2);
+    std::atomic<bool> running{false};
+    std::atomic<bool> leave{false};
+    TaskResult<int> task;
+    {
+        ByteBudget budget(executor, 100);
+        task = executor.submit([&, hold = budget.reserve(60)] {
+            running = true;
+            while (!leave)
+                std::this_thread::yield();
+            return 0;
+        });
+        while (!running)
+            std::this_thread::yield();
+    }
+    leave = true;
+    executor.wait(task);
+    EXPECT_TRUE(task.isDone());
 }
 
 TEST(ByteBudget, withOneThreadTheBytesAreBackWhenTheTaskIsDone) {

@@ -11,6 +11,7 @@
 #ifndef BM3D_ORDERED_EXECUTOR_H
 #define BM3D_ORDERED_EXECUTOR_H
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -33,12 +34,21 @@ namespace bm3d::detail {
 namespace executor_detail {
 
 struct TaskState {
+	//A task in the list of the tasks that wait for another: it belongs to the one that waits, which makes
+	//room for all of them when it is submitted, so that putting it in a list needs no memory
+	struct Waiter {
+		TaskState *task = nullptr;
+		Waiter *next = nullptr;
+	};
+
 	//what the task does, until it has run; the task keeps nothing it captured once it is done
 	std::function<void()> work;
-	//the tasks that must be done before it runs, until it has run
+	//the tasks that must be done before it runs, until it has run, and its places in their lists
 	std::vector<std::shared_ptr<TaskState>> dependencies;
-	//the tasks that wait for this one (only the executor reads it, with its lock)
-	std::vector<std::shared_ptr<TaskState>> dependents;
+	std::vector<Waiter> places;
+	//the tasks that wait for this one (only the executor reads it, with its lock). It does not own them:
+	//a task that has not run belongs to the executor, and to whoever has a handle of it
+	Waiter *waiters = nullptr;
 	size_t waitingFor = 0;
 	uint64_t sequence = 0;
 	std::exception_ptr error;
@@ -157,23 +167,28 @@ public:
 	//Wakes the thread that waits in helpUntil, for a condition that changed without a task ending
 	void wake();
 
-	//Drops the tasks that have not started, waits for those that run, and joins the threads. The
-	//tasks that were dropped are never done. Idempotent.
+	//Waits for the tasks that run, joins the threads, and drops the tasks that have not started: they are
+	//never done, and what they captured goes now, even when a handle of them is kept. Idempotent.
 	void shutdown();
 
 private:
 	using StatePtr = std::shared_ptr<executor_detail::TaskState>;
+	//Tasks by the order they were submitted in. A task is put in one when it is submitted and moved to
+	//the other, or taken out, without memory being asked for, which a thread that ends a task could not
+	//report that there is none of.
+	using Tasks = std::map<uint64_t, StatePtr>;
 
 	void enqueue(const StatePtr &state, const std::vector<TaskHandle> &after);
 	void workerLoop();
-	//Runs the task and makes it done, with the lock not held; its dependents become ready
+	//Runs the task and makes it done, with the lock not held; the tasks that waited for it become ready
 	void run(const StatePtr &state);
 	//with the lock held
 	StatePtr takeReady();
 
 	std::mutex mutex_;
 	std::condition_variable changed_;
-	std::map<uint64_t, StatePtr> ready_; //by sequence
+	Tasks waiting_; //the tasks that wait for others
+	Tasks ready_;   //the tasks that nothing keeps from running
 	std::atomic<uint64_t> nextSequence_{0};
 	bool stopping_ = false;
 	std::vector<std::thread> workers_;
@@ -189,11 +204,43 @@ private:
 //wait for it, so the wait ends. For that a hold lives in the closure of the task that uses the bytes
 //and goes with it when it has run; a result that waits to be taken by the calling thread holds none (the
 //calling thread bounds those itself), because the calling thread must never wait for the budget while
-//what holds it is waiting for the calling thread.
+//what holds it is waiting for the calling thread. The one exception is what the calling thread holds
+//for the tasks it is preparing, which it says with Own: a reservation does not wait for those bytes.
 class ByteBudget {
 public:
-	//What a reservation holds: the bytes are given back when the last copy is gone
+	//What a reservation holds: the bytes are given back when the last copy is gone, which may be after the
+	//budget is (a task that is still running when the work it is part of was left), but not after the executor
 	using Hold = std::shared_ptr<void>;
+
+	//For as long as it lives, the calling thread keeps `bytes` that it reserved, for a task that it has not
+	//submitted yet: what it reserves meanwhile is granted as if nothing were held when only those are, and
+	//does not wait for what it would have to give back itself
+	class Own {
+	public:
+		Own(ByteBudget &budget, uint64_t bytes): budget_(budget), bytes_(bytes) { budget_.own_ += bytes_; }
+		~Own() { budget_.own_ -= bytes_; }
+		Own(const Own &) = delete;
+		Own &operator=(const Own &) = delete;
+
+	private:
+		ByteBudget &budget_;
+		uint64_t bytes_;
+	};
+
+	//For as long as it lives, the budget is held to `limit` when that is less than its own
+	class Lowered {
+	public:
+		Lowered(ByteBudget &budget, uint64_t limit): budget_(budget), before_(budget.limit_) {
+			budget_.limit_ = std::min(before_, limit);
+		}
+		~Lowered() { budget_.limit_ = before_; }
+		Lowered(const Lowered &) = delete;
+		Lowered &operator=(const Lowered &) = delete;
+
+	private:
+		ByteBudget &budget_;
+		uint64_t before_;
+	};
 
 	ByteBudget(OrderedExecutor &executor, uint64_t limit);
 	ByteBudget(const ByteBudget &) = delete;
@@ -202,22 +249,26 @@ public:
 	Hold reserve(uint64_t bytes);
 
 	uint64_t limit() const { return limit_; }
-	uint64_t inUse() const { return used_.load(); }
+	uint64_t inUse() const { return used_->load(); }
 	//The most bytes held at one time
-	uint64_t peak() const { return peak_.load(); }
+	uint64_t peak() const { return peak_; }
 
 private:
-	void release(uint64_t bytes);
-
 	OrderedExecutor &executor_;
+	//these three only the calling thread reads and writes
 	uint64_t limit_;
-	std::atomic<uint64_t> used_{0};
-	std::atomic<uint64_t> peak_{0};
+	uint64_t own_ = 0;
+	uint64_t peak_ = 0;
+	std::shared_ptr<std::atomic<uint64_t>> used_ = std::make_shared<std::atomic<uint64_t>>(0);
 };
 
 //Results taken by the calling thread in the order they were pushed, whichever task ends first: the
 //place where the work of the threads becomes a change of the shared state, in the serial order. A
 //result that holds an exception throws it at its turn, and the results after it are dropped.
+//
+//The bytes that the results take, from when they are pushed until they are committed, are counted for
+//whoever holds them to a bound by making room for a result before submitting its task; one is always
+//admitted.
 template<class T>
 class OrderedResults {
 public:
@@ -225,19 +276,30 @@ public:
 
 	OrderedResults(OrderedExecutor &executor, Commit commit): executor_(executor), commit_(std::move(commit)) {}
 
-	void push(TaskResult<T> result) { pending_.push_back(std::move(result)); }
+	//Commits the oldest results, waiting for them, until fits(the bytes that the rest take) holds or none is left
+	template<class Fits>
+	void makeRoom(Fits fits) {
+		while(!pending_.empty() && !fits(held_))
+			commitOne();
+	}
+	void push(TaskResult<T> result, uint64_t bytes = 0) {
+		pending_.push_back({std::move(result), bytes});
+		held_ += bytes;
+	}
 	size_t pending() const { return pending_.size(); }
+	//The bytes they take
+	uint64_t bytes() const { return held_; }
 
 	//Commits the results that are done, from the oldest, and stops at the first that is not
 	void commitReady() {
-		while(!pending_.empty() && pending_.front().isDone())
+		while(!pending_.empty() && pending_.front().result.isDone())
 			commitFront();
 	}
 	//Waits for the oldest result, running tasks meanwhile, and commits it; false when none is pending
 	bool commitOne() {
 		if(pending_.empty())
 			return false;
-		executor_.wait(pending_.front());
+		executor_.wait(pending_.front().result);
 		commitFront();
 		return true;
 	}
@@ -248,20 +310,28 @@ public:
 	}
 
 private:
+	struct Pending {
+		TaskResult<T> result;
+		uint64_t bytes;
+	};
+
 	void commitFront() {
-		TaskResult<T> front = std::move(pending_.front());
+		const Pending front = std::move(pending_.front());
 		pending_.pop_front();
 		try {
-			commit_(front.get());
+			commit_(front.result.get());
 		} catch(...) {
 			pending_.clear();
+			held_ = 0;
 			throw;
 		}
+		held_ -= front.bytes;
 	}
 
 	OrderedExecutor &executor_;
 	Commit commit_;
-	std::deque<TaskResult<T>> pending_;
+	uint64_t held_ = 0;
+	std::deque<Pending> pending_;
 };
 
 } //namespace

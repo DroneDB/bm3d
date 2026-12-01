@@ -111,6 +111,12 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/version_test.cpp)
 target_link_libraries(bm3d_unit_tests PRIVATE bm3d_corto bm3d_vcg)
 
+# The tests of the memory of the build, which replace the operator new of their program: to count
+# what is allocated, and to make an allocation fail
+bm3d_add_tests(bm3d_memory_tests unit
+    memory/allocation_failure_test.cpp
+    memory/allocations.cpp)
+
 bm3d_add_tests(bm3d_integration_tests integration
     integration/build_failure_test.cpp
     integration/cutout_texture_test.cpp
