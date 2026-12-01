@@ -1,7 +1,10 @@
+
 #include <algorithm>
 #include <assert.h>
 #include <filesystem>
+#include <limits>
 #include <math.h>
+#include <set>
 #include "../common/error.h"
 #include "../common/pathutil.h"
 #include "../io/image/image_decoder.h"
@@ -33,6 +36,35 @@ Image loadTexture(const LoadTexture &file, const ToneMap &toneMap) {
 
 } //namespace
 
+Tile Tile::of(Image image) {
+	Tile tile;
+	tile.width = image.width();
+	tile.height = image.height();
+	tile.pixels = TaskResult<Image>::ofValue(std::move(image));
+	return tile;
+}
+
+void TileRead::addTasks(std::vector<TaskHandle> &into) const {
+	std::set<const void *> seen;
+	for(const TileUse &use: uses)
+		if(!use.tile.pixels.isDone() && seen.insert(use.tile.pixels.identity()).second)
+			into.push_back(use.tile.pixels);
+}
+
+uint64_t TileRead::tileBytes() const {
+	uint64_t bytes = 0;
+	for(const TileUse &use: uses)
+		bytes += use.tile.bytes();
+	return bytes;
+}
+
+Image TileRead::compose() const {
+	Image image(width, height);
+	for(const TileUse &use: uses)
+		image.draw(use.x, use.y, use.tile.pixels.get(), use.sx, use.sy, use.w, use.h);
+	return image;
+}
+
 void TexLevel::init(int t, TexAtlas* c, Image& texture, int _level = 0) {
 	tex = t;
 	level = _level;
@@ -58,7 +90,7 @@ void TexLevel::init(int t, TexAtlas* c, Image& texture, int _level = 0) {
 	}
 }
 
-Image TexLevel::read(int rx, int ry, int rw, int rh) {
+TileRead TexLevel::plan(int rx, int ry, int rw, int rh) {
 	int side = collection->side;
 
 	int sx = rx/side;
@@ -66,32 +98,41 @@ Image TexLevel::read(int rx, int ry, int rw, int rh) {
 	int ex = (rx + rw - 1)/side; //last pixel needed
 	int ey = (ry + rh - 1)/side;
 
-	Image image(rw, rh);
+	TileRead read;
+	read.width = rw;
+	read.height = rh;
 
 	for(int y = sy; y <= ey; y++) {
 		for(int x = sx; x <= ex; x++) {
 			int id = x + y * tilew;
 			TexAtlas::Index index(tex, level, id);
 
-			Image img = collection->getImg(index);
+			TileUse use;
+			use.tile = collection->getTile(index);
 
-			int tx = std::max(0, x*side - rx); //target
-			int ty = std::max(0, y*side - ry);
-			int ox = std::max(0, rx - x*side); //origins
-			int oy = std::max(0, ry - y*side);
-			int w = std::min(rw -tx, side - ox);
-			int h = std::min(rh -ty, side - oy);
+			use.x = std::max(0, x*side - rx); //target
+			use.y = std::max(0, y*side - ry);
+			use.sx = std::max(0, rx - x*side); //origins
+			use.sy = std::max(0, ry - y*side);
+			use.w = std::min(rw - use.x, side - use.sx);
+			use.h = std::min(rh - use.y, side - use.sy);
 
-			assert(w > 0   && h > 0);
-			assert(tx >= 0 && ty >= 0);
-			assert(ox >= 0 && oy >= 0);
-			assert(w <= rw);
-			assert(h <= rh);
-			image.draw(tx, ty, img, ox, oy, w, h);
+			assert(use.w > 0   && use.h > 0);
+			assert(use.x >= 0 && use.y >= 0);
+			assert(use.sx >= 0 && use.sy >= 0);
+			assert(use.w <= rw);
+			assert(use.h <= rh);
+			read.uses.push_back(std::move(use));
 		}
 	}
 	collection->pruneCache();
-	return image;
+	return read;
+}
+
+Image TexLevel::read(int rx, int ry, int rw, int rh) {
+	const TileRead read = plan(rx, ry, rw, rh);
+	collection->waitFor(read);
+	return read.compose();
 }
 //TODO could we speed up this process?
 //in theory we should be able to process the file just once
@@ -118,9 +159,10 @@ void TexLevel::build(TexLevel &parent, float scale) {
 			int sy = y*oside;
 			int sw = (sx + oside > parent.width) ? parent.width - sx: oside;
 			int sh = (sy + oside > parent.height) ? parent.height - sy: oside;
-			Image img = parent.read(sx, sy, sw, sh);
-			img = img.downscaled(w, h);
-			collection->addImg(TexAtlas::Index(tex, level, x + tilew*y), img);
+			//the parent tiles are asked for here, in order, and made smaller by a task
+			Tile tile = collection->makeTile(parent.plan(sx, sy, sw, sh), w, h,
+			                                 [w, h](const Image &source) { return source.downscaled(w, h); });
+			collection->addTile(TexAtlas::Index(tex, level, x + tilew*y), tile);
 		}
 	}
 }
@@ -135,15 +177,9 @@ void TexPyramid::init(int tex, TexAtlas *c, Image &texture) {
 	levels[0].init(tex, collection, texture, 0);
 }
 
-bool TexPyramid::init(int tex, TexAtlas *c, LoadTexture &file, const ToneMap &toneMap) {
-	Image img = loadTexture(file, toneMap);
-	//the kd-tree weighs each triangle by the texels it covers, from these sizes: left at 0 every
-	//triangle weighs nothing and the nodes are cut by triangle count alone, however much texture
-	//they hold
-	file.width = uint32_t(img.width());
-	file.height = uint32_t(img.height());
-	init(tex, c, img);
-	return true;
+TileRead TexPyramid::plan(int level, int x, int y, int w, int h) {
+	if(level < 0 || level >= (int)levels.size()) return TileRead();
+	return levels[level].plan(x, y, w, h);
 }
 
 Image TexPyramid::read(int level, int x, int y, int w, int h) {
@@ -163,6 +199,22 @@ void TexPyramid::buildLevel(int level, float scale) {
 }
 
 
+
+OrderedExecutor &TexAtlas::workers() {
+	if(executor)
+		return *executor;
+	if(!ownExecutor_)
+		ownExecutor_.reset(new OrderedExecutor(1));
+	return *ownExecutor_;
+}
+
+ByteBudget &TexAtlas::memory() {
+	if(budget)
+		return *budget;
+	if(!ownBudget_)
+		ownBudget_.reset(new ByteBudget(workers(), std::numeric_limits<uint64_t>::max()));
+	return *ownBudget_;
+}
 
 void TexAtlas::addTextures(std::vector<Image>& textures) {
 	pyramids.resize(textures.size());
@@ -186,28 +238,77 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::Wor
 		}
 		progress->expect(2 * total);
 	}
-	const auto read = [&](size_t i) {
+	size_t told = 0;
+	const auto read = [&]() {
 		if(progress)
-			progress->advance(bytes[i]);
+			progress->advance(bytes[told]);
+		told++;
 	};
 
+	OrderedExecutor &pool = workers();
+
+	//The stretch of the samples wider than 8 bits: each file adds its samples on a thread of its own
+	//and the histograms are put together in the order of the files
 	SampleHistogram samples;
-	for(size_t i = 0; i < textures.size(); i++) {
-		addWideSamples(textures[i].filename, samples);
-		read(i);
+	{
+		OrderedResults<SampleHistogram> counted(pool, [&](const SampleHistogram &one) {
+			samples.add(one);
+			read();
+		});
+		for(size_t i = 0; i < textures.size(); i++) {
+			//the file is in memory while its samples are counted
+			ByteBudget::Hold hold = memory().reserve(std::max<uint64_t>(bytes[i], 1));
+			const std::string filename = textures[i].filename;
+			counted.push(pool.submit([filename, hold]() {
+				SampleHistogram one;
+				addWideSamples(filename, one);
+				return one;
+			}));
+			counted.commitReady();
+		}
+		counted.commitAll();
 	}
 	const ToneMap toneMap = ToneMap::stretch(samples);
 
+	//The textures are decoded on the threads and given to the pyramid in the order of the files, which
+	//is the order that decides what the cache spills. The decoded textures that wait for their turn
+	//are held to what the build may keep in flight; how much one takes is not known until it is
+	//decoded, so it is estimated from the file and from the largest one decoded so far.
 	pyramids.resize(textures.size());
-	for(size_t i = 0; i < pyramids.size(); i++) {
-		TexPyramid &py = pyramids[i];
-		bool ok = py.init(i, this, textures[i], toneMap);
-		if(!ok) {
-			throw bm3d::detail::Error("could not load texture: " + textures[i].filename);
-		}
-		read(i);
+	std::vector<uint64_t> estimates(textures.size(), 0);
+	uint64_t waiting = 0;
+	uint64_t largest = 0;
+	size_t committed = 0;
+	OrderedResults<Image> decoded(pool, [&](const Image &decodedImage) {
+		const size_t i = committed++;
+		waiting -= estimates[i];
+		largest = std::max(largest, decodedImage.byteCount());
+		//the kd-tree weighs each triangle by the texels it covers, from these sizes: left at 0 every
+		//triangle weighs nothing and the nodes are cut by triangle count alone, however much texture
+		//they hold
+		textures[i].width = uint32_t(decodedImage.width());
+		textures[i].height = uint32_t(decodedImage.height());
+		Image image = decodedImage;
+		pyramids[i].init(int(i), this, image);
+		read();
+	});
+	for(size_t i = 0; i < textures.size(); i++) {
+		const uint64_t estimate = std::max(bytes[i] * 8, largest);
+		while(decoded.pending() > 0 && waiting + estimate > memory().limit())
+			decoded.commitOne();
+		estimates[i] = estimate;
+		waiting += estimate;
+		const LoadTexture file = textures[i];
+		decoded.push(pool.submit([file, toneMap]() { return loadTexture(file, toneMap); }));
+		decoded.commitReady();
 	}
+	decoded.commitAll();
 	return true;
+}
+
+TileRead TexAtlas::plan(int tex, int level, int x, int y, int w, int h) {
+	if(tex < 0 || tex >= (int)pyramids.size()) return TileRead();
+	return pyramids[tex].plan(level, x, y, w, h);
 }
 
 Image TexAtlas::read(int tex, int level, int x, int y, int w, int h) {
@@ -215,75 +316,120 @@ Image TexAtlas::read(int tex, int level, int x, int y, int w, int h) {
 	return pyramids[tex].read(level, x, y, w, h);
 }
 
-void TexAtlas::addImg(Index index, Image img) {
-	//cout << "Adding: tex: " << index.tex << " level: " << index.level << " index: " << index.index << endl;
-	std::lock_guard<std::mutex> locker(cache_lock);
-	addImgLocked(index, img);
+void TexAtlas::waitFor(const TileRead &read) {
+	std::vector<TaskHandle> tasks;
+	read.addTasks(tasks);
+	workers().waitAll(tasks);
 }
 
-//assumes cache_lock is held
-void TexAtlas::addImgLocked(Index index, const Image &img) {
+void TexAtlas::addImg(Index index, Image img) {
+	addTile(index, Tile::of(std::move(img)));
+}
+
+void TexAtlas::addTile(Index index, Tile tile) {
 	auto existing = ram.find(index);
 	if(existing != ram.end()) {
-		//decoded concurrently -> refresh in place
-		cache_size -= 4*existing->second.image.width()*existing->second.image.height();
-		cache_size += 4*img.width()*img.height();
-		existing->second.image = img;
+		cache_size -= existing->second.tile.bytes();
+		cache_size += tile.bytes();
+		existing->second.tile = std::move(tile);
 		lru_list.splice(lru_list.begin(), lru_list, existing->second.lru);
 	} else {
-		cache_size += 4*img.width()*img.height();
+		cache_size += tile.bytes();
 		lru_list.push_front(index);
-		RamData d(img);
+		RamData d(std::move(tile));
 		d.lru = lru_list.begin();
-		ram[index] = d;
+		ram[index] = std::move(d);
 	}
 	pruneCacheLocked();
 }
 
-Image TexAtlas::getImg(Index index) {
-	DiskData d;
-	std::vector<unsigned char> bytes;
-
-	{
-		std::lock_guard<std::mutex> locker(cache_lock);
-		const auto it = ram.find(index);
-		if(it != ram.end()) {
-			//mark most-recently-used
-			lru_list.splice(lru_list.begin(), lru_list, it->second.lru);
-			return it->second.image;
-		}
-
-		//cache miss, load from disk
-		const auto dt = disk.find(index);
-		if(dt == disk.end())
-			throw bm3d::detail::Error("unespected missing image in disk and ram");
-		d = dt->second;
-		bytes.resize(d.size);
-		storage.read(d.offset, bytes.data(), bytes.size());
+Tile TexAtlas::getTile(Index index) {
+	const auto it = ram.find(index);
+	if(it != ram.end()) {
+		//mark most-recently-used
+		lru_list.splice(lru_list.begin(), lru_list, it->second.lru);
+		return it->second.tile;
 	}
 
-	//expensive decode without lock
-	std::string error;
-	Image img;
-	const bool decoded = d.lossless ? bm3d::detail::WebpDecoder().decode(bytes.data(), bytes.size(), img, error)
-	                                : bm3d::detail::JpegDecoder().decode(bytes.data(), bytes.size(), img, error);
-	if(!decoded || uint32_t(img.width()) != d.w || uint32_t(img.height()) != d.h)
-		throw bm3d::detail::Error("could not read back a texture tile: " + error);
-
-	{
-		std::lock_guard<std::mutex> locker(cache_lock);
-		//another thread may have won the race meanwhile
-		auto it = ram.find(index);
-		if(it != ram.end()) {
-			lru_list.splice(lru_list.begin(), lru_list, it->second.lru);
-			return it->second.image;
-		}
-		addImgLocked(index, img);
-		return img;
-	}
+	//cache miss, load from disk: the bytes that were written when the tile was spilled, never the
+	//pixels it had, which the tasks that read it before it was spilled still hold
+	const auto dt = disk.find(index);
+	if(dt == disk.end())
+		throw bm3d::detail::Error("unespected missing image in disk and ram");
+	Tile tile = readBack(dt->second);
+	addTile(index, tile);
+	return tile;
 }
 
+Tile TexAtlas::readBack(const DiskData &spilled) {
+	Tile tile;
+	tile.width = int(spilled.w);
+	tile.height = int(spilled.h);
+	const ByteBudget::Hold hold = memory().reserve(tile.bytes());
+	ScratchFile *file = &storage;
+	std::mutex *lock = &storage_lock;
+	BuildProfile *profiling = profile;
+	const TaskResult<SpilledTile> where = spilled.spilled;
+	const uint32_t w = spilled.w, h = spilled.h;
+	tile.pixels = workers().submit([=]() -> Image {
+		(void)hold;
+		const SpilledTile &spilledTile = where.get();
+		std::vector<unsigned char> bytes(spilledTile.size);
+		{
+			std::lock_guard<std::mutex> locker(*lock);
+			file->read(spilledTile.offset, bytes.data(), bytes.size());
+		}
 
+		ProfileScope decoding(profiling, ProfilePhase::TileDecode);
+		std::string error;
+		Image img;
+		const bool decoded = spilledTile.lossless ? bm3d::detail::WebpDecoder().decode(bytes.data(), bytes.size(), img, error)
+		                                          : bm3d::detail::JpegDecoder().decode(bytes.data(), bytes.size(), img, error);
+		if(!decoded || uint32_t(img.width()) != w || uint32_t(img.height()) != h)
+			throw bm3d::detail::Error("could not read back a texture tile: " + error);
+		return img;
+	}, {where});
+	return tile;
+}
+
+TaskResult<TexAtlas::SpilledTile> TexAtlas::spill(const Tile &tile) {
+	if(!storage.isOpen())
+		storage.create(storage_prefix.empty() ? joinPath(temporaryDirectory(), "bm3d_textures") : storage_prefix);
+	const ByteBudget::Hold hold = memory().reserve(tile.bytes());
+	ScratchFile *file = &storage;
+	std::mutex *lock = &storage_lock;
+	BuildProfile *profiling = profile;
+	const int jpegQuality = quality;
+	const TaskResult<Image> pixels = tile.pixels;
+	return workers().submit([=]() -> SpilledTile {
+		(void)hold;
+		ProfileScope spilling(profiling, ProfilePhase::TileSpill);
+		const Image &image = pixels.get();
+		SpilledTile spilledTile;
+		spilledTile.lossless = !image.isOpaque();
+		const std::vector<unsigned char> bytes = spilledTile.lossless ? WebpEncoder::lossless().encode(image)
+		                                                              : JpegEncoder(jpegQuality).encode(image);
+		std::lock_guard<std::mutex> locker(*lock);
+		spilledTile.offset = file->append(bytes.data(), bytes.size());
+		spilledTile.size = bytes.size();
+		return spilledTile;
+	}, {pixels});
+}
+
+Tile TexAtlas::makeTile(TileRead read, int tileWidth, int tileHeight, std::function<Image(const Image &)> make) {
+	std::vector<TaskHandle> after;
+	read.addTasks(after);
+	//the tiles it reads stay in memory until it is done, and it draws them in a rectangle and makes that smaller
+	const uint64_t bytes = read.tileBytes() + uint64_t(4) * read.width * read.height + uint64_t(4) * tileWidth * tileHeight;
+	const ByteBudget::Hold hold = memory().reserve(bytes);
+	Tile tile;
+	tile.width = tileWidth;
+	tile.height = tileHeight;
+	tile.pixels = workers().submit([read = std::move(read), make = std::move(make), hold]() -> Image {
+		return make(read.compose());
+	}, after);
+	return tile;
+}
 
 void TexAtlas::buildLevel(int level, float scale) {
 	if(!pyramids.size()) return;
@@ -293,10 +439,9 @@ void TexAtlas::buildLevel(int level, float scale) {
 
 //do not store it in temporary file, we are throwing away this level.
 void TexAtlas::flush(int level) {
-	std::lock_guard<std::mutex> locker(cache_lock);
 	for (auto it = ram.cbegin(); it != ram.cend();) {
 		if (it->first.level == level) {
-			cache_size -= 4*(it->second.image.width())*(it->second.image.height());
+			cache_size -= it->second.tile.bytes();
 			lru_list.erase(it->second.lru);
 			it = ram.erase(it);
 		} else
@@ -305,11 +450,9 @@ void TexAtlas::flush(int level) {
 }
 
 void TexAtlas::pruneCache() {
-	std::lock_guard<std::mutex> locker(cache_lock);
 	pruneCacheLocked();
 }
 
-//assumes cache_lock is held
 void TexAtlas::pruneCacheLocked() {
 	while(cache_size > cache_max && !lru_list.empty()) {
 		Index index = lru_list.back();
@@ -319,24 +462,17 @@ void TexAtlas::pruneCacheLocked() {
 			lru_list.pop_back();
 			continue;
 		}
-		cache_size -= 4*(it->second.image.width())*(it->second.image.height());
+		cache_size -= it->second.tile.bytes();
 		if(disk.find(index) == disk.end()) {
-			if(!storage.isOpen())
-				storage.create(storage_prefix.empty() ? joinPath(temporaryDirectory(), "bm3d_textures") : storage_prefix);
 			DiskData d;
-			d.w = it->second.image.width();
-			d.h = it->second.image.height();
-			//TODO: this could be made not under the lock as well
-			d.lossless = !it->second.image.isOpaque();
-			const std::vector<unsigned char> bytes = d.lossless ? WebpEncoder::lossless().encode(it->second.image)
-			                                                   : JpegEncoder(quality).encode(it->second.image);
-			d.offset = storage.append(bytes.data(), bytes.size());
-			d.size = bytes.size();
+			d.w = it->second.tile.width;
+			d.h = it->second.tile.height;
+			//the pixels the tile has now are encoded, whether a task that reads the tile has them
+			//yet or not: the tile stays alive for as long as that task needs it
+			d.spilled = spill(it->second.tile);
 			disk[index] = d;
 		}
 		ram.erase(it);
 		lru_list.pop_back();
 	}
 }
-
-

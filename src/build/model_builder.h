@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "build_settings.h"
+#include "build_workers.h"
 #include "dag_ops.h"
 #include "hierarchy_builder.h"
 #include "level_builder.h"
@@ -19,7 +20,7 @@
 #include "model_saver.h"
 #include "node_texture_baker.h"
 #include "node_texture_store.h"
-#include "texture_encoder_pool.h"
+#include "../common/build_profile.h"
 #include "../common/logger.h"
 #include "../io/image/webp_codec.h"
 
@@ -28,8 +29,8 @@ class StreamSoup;
 
 namespace bm3d::detail {
 
-//The parts that make a model, put together for one build: the graph, the textures of the nodes and
-//the threads that encode them, the maker of a level and the one of the whole hierarchy, and the
+//The parts that make a model, put together for one build: the threads and the memory they share, the
+//graph, the textures of the nodes, the maker of a level and the one of the whole hierarchy, and the
 //saver. It runs them in the order they depend on each other: the textures are read, the levels are
 //made, the graph is put in its final order, and the model is written.
 class ModelBuilder {
@@ -39,13 +40,16 @@ public:
 	//are made: an absolute path keeps the (possibly multi-GB) scratch on the same volume as the
 	//output and lets it be cleaned up as a unit. When empty the caches fall back to the system
 	//temporary folder, the textures of the nodes to the working directory.
-	//threads: the threads the build keeps busy, the one that makes the nodes and threads - 1 that
-	//encode their textures meanwhile.
+	//threads: the threads the build keeps busy, the one that calls the builder and threads - 1 that
+	//run the stages of the nodes, the encoding of their textures and the saving meanwhile (see BuildWorkers).
 	//colors: where the colours of the model come from, its faces or its vertices (see FaceColor)
 	//progress, when not null, is told the work of the stage that runs: the texture files read, the
 	//triangles of the levels made, the nodes saved (see WorkProgress)
 	ModelBuilder(const BuildSettings &settings, int threads, const VertexLayout &layout, ColorSource colors,
-	             const std::string &scratchDir, const Logger &logger, WorkProgress *progress = nullptr);
+	             const std::string &scratchDir, const Logger &logger, WorkProgress *progress = nullptr,
+	             BuildProfile *profile = nullptr);
+	//Stops the threads before anything they use goes
+	~ModelBuilder();
 
 	//Reads the textures the materials of the input name into the pyramid; throws Error when one
 	//cannot be read. Nothing to do for a model without textures.
@@ -62,12 +66,13 @@ public:
 private:
 	BuildSettings settings_;
 	VertexLayout layout_;
+	//first, so that the threads are there for whatever uses them (and stopped by the destructor before it)
+	BuildWorkers workers_;
 	WebpEncoder encoder_;
 	ModelDag dag_;
 	NodeTextureStore store_;
 	//only for a model with textures
 	std::unique_ptr<NodeTextureBaker> baker_;
-	std::unique_ptr<TextureEncoderPool> encoders_;
 	std::unique_ptr<NodeTextures> textures_;
 	LevelBuilder levels_;
 	HierarchyBuilder hierarchy_;

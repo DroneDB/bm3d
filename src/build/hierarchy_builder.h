@@ -34,7 +34,8 @@ public:
 
 	//progress, when not null, is told the triangles the levels have, as the levels are known (see
 	//plannedTriangles), for the work of building them; `levels` tells it how far each one has got
-	HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels, WorkProgress *progress = nullptr);
+	HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels, WorkProgress *progress = nullptr,
+	                 BuildProfile *profile = nullptr);
 
 	//The triangles of all the levels from one that has `triangles` of them, of which `keepLevels`, this one
 	//first, keep the triangles of the level below (see Settings::skipSimplifyLevels), each of the
@@ -51,6 +52,7 @@ private:
 	ModelDag &dag_;
 	LevelBuilder &levels_;
 	WorkProgress *progress_;
+	BuildProfile *profile_;
 };
 
 } //namespace

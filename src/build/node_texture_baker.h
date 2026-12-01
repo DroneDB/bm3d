@@ -9,10 +9,12 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "texpyramid.h"
+#include "../common/build_profile.h"
 #include "../common/logger.h"
 #include "../io/image/image.h"
 #include "../io/mesh/meshloader.h"
@@ -30,6 +32,17 @@ struct NodeTexture {
 	//its stored size: their texels, and the longest side one of them may have (0 when the node has none)
 	int64_t wrappedTexels = 0;
 	int wrappedSideLimit = 0;
+};
+
+struct TexturePlan;
+
+//The tiles that a plan reads, as the cache gave them: in the order of the reads, with the tasks that
+//still make them and the memory that making the texture takes
+struct TextureTiles {
+	std::vector<TileRead> reads;
+	std::vector<TaskHandle> tasks;
+	uint64_t pinnedBytes = 0;   //the tiles, each counted once
+	uint64_t workingBytes = 0;  //the tiles, the node texture and the rectangles it is drawn from
 };
 
 //Makes the texture of a node out of the pyramid of the model's textures: the pieces of texture its
@@ -51,6 +64,12 @@ public:
 		//where the pyramid spills them: the name of a scratch file (see ScratchFile::create); empty
 		//is the system's temporary folder
 		std::string scratchPrefix;
+		//told the time of the stages of a texture, when not null (see BuildProfile)
+		BuildProfile *profile = nullptr;
+		//where the work of the pyramid runs and how much of it is in flight (see TexAtlas); an executor
+		//of one thread when not given
+		OrderedExecutor *executor = nullptr;
+		ByteBudget *budget = nullptr;
 	};
 
 	NodeTextureBaker(const Settings &settings, const Logger &logger);
@@ -74,6 +93,21 @@ public:
 	//TexturePackingError when the pieces do not fit in a texture of 16K a side.
 	NodeTexture bake(TMesh &mesh, int level, bool simplified);
 
+	//bake() in the stages that the threads of a build share, which the stages of a node follow in order:
+	//1. plan, on any thread, from the mesh of the node: the charts, how they are cut and packed, and what they
+	//   read of the pyramid. Warnings (see Logger) go to `warnings`. Throws TexturePackingError.
+	std::shared_ptr<const TexturePlan> plan(TMesh &mesh, int level, bool simplified, const Logger &warnings) const;
+	//2. touch, on the thread that builds: asks the pyramid for the tiles the plan reads, in the order
+	//   it reads them, which is what decides the tiles the cache keeps and the ones it spills. Gives
+	//   the tiles, and the tasks that make some of them.
+	TextureTiles touch(const TexturePlan &plan);
+	//3. compose, on any thread, when the tasks of `tiles` are done (see waitFor): changes the texture
+	//   coordinates of the mesh to point into the texture, which it makes and returns. Lets go of the
+	//   tiles as it draws them.
+	NodeTexture compose(TMesh &mesh, const TexturePlan &plan, TextureTiles &tiles) const;
+	//Waits for the tasks that make the tiles, running the tasks that are ready meanwhile
+	void waitFor(const TextureTiles &tiles);
+
 	//The number of levels, from the finest, that keep the triangles and only halve their texture,
 	//for a model whose texture has `texelsPerTriangle` texels for each triangle (the median)
 	//when `scaling` of the triangles are kept from one level to the next: as many as it takes the
@@ -85,6 +119,7 @@ private:
 	TexAtlas atlas_;
 	int maxNodeTextureSide_;
 	Logger logger_;
+	BuildProfile *profile_;
 };
 
 } //namespace

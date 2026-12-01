@@ -20,11 +20,15 @@ std::string cacheName(const std::string &scratchDir, const char *name) {
 	return scratchDir.empty() ? std::string(name) : (scratchDir + "/" + name);
 }
 
-std::unique_ptr<NodeTextureBaker> makeBaker(const BuildSettings &settings, const std::string &scratchDir, const Logger &logger) {
+std::unique_ptr<NodeTextureBaker> makeBaker(const BuildSettings &settings, const std::string &scratchDir, const Logger &logger,
+                                            BuildProfile *profile, BuildWorkers &workers) {
 	NodeTextureBaker::Settings baker;
 	baker.scaling = settings.scaling;
 	baker.maxNodeTextureSide = settings.maxNodeTextureSide;
 	baker.maxMemory = settings.buildMemory();
+	baker.profile = profile;
+	baker.executor = &workers.executor;
+	baker.budget = &workers.budget;
 	//the texture tiles that do not fit in memory are kept next to the other caches too
 	if(!scratchDir.empty())
 		baker.scratchPrefix = cacheName(scratchDir, "cache_atlas");
@@ -44,20 +48,23 @@ HierarchyBuilder::Settings hierarchySettings(const BuildSettings &settings, cons
 
 ModelBuilder::ModelBuilder(const BuildSettings &settings, int threads, const VertexLayout &layout,
                            ColorSource colors, const std::string &scratchDir, const Logger &logger,
-                           WorkProgress *progress):
-	settings_(settings), layout_(layout), encoder_(settings.textureQuality),
+                           WorkProgress *progress, BuildProfile *profile):
+	settings_(settings), layout_(layout), workers_(threads), encoder_(settings.textureQuality),
 	dag_(layout, cacheName(scratchDir, "cache_chunks")),
 	store_(cacheName(scratchDir, "cache_tex")),
-	baker_(layout.texCoords ? makeBaker(settings, scratchDir, logger) : nullptr),
-	encoders_(layout.texCoords ? new TextureEncoderPool(encoder_, threads, [this](size_t texture, const std::vector<unsigned char> &encoded) {
-		store_.store(texture, encoded);
-	}) : nullptr),
-	textures_(layout.texCoords ? new NodeTextures{*baker_, store_, *encoders_} : nullptr),
-	levels_(dag_, settings.scaling, textures_.get(), colors, progress),
-	hierarchy_(hierarchySettings(settings, layout), dag_, levels_, progress),
-	saver_(settings.compression),
+	baker_(layout.texCoords ? makeBaker(settings, scratchDir, logger, profile, workers_) : nullptr),
+	textures_(layout.texCoords ? new NodeTextures{*baker_, store_, encoder_} : nullptr),
+	levels_(dag_, settings.scaling, textures_.get(), workers_, logger, colors, progress, profile),
+	hierarchy_(hierarchySettings(settings, layout), dag_, levels_, progress, profile),
+	saver_(settings.compression, workers_),
 	progress_(progress) {
 	dag_.setMaxMemory(settings.buildMemory());
+}
+
+ModelBuilder::~ModelBuilder() {
+	//the tasks that are still running (the build failed, and left the nodes that were not needed) hold
+	//the graph, the pyramid and the stores: they end before those go
+	workers_.executor.shutdown();
 }
 
 void ModelBuilder::addTextures(std::vector<LoadTexture> &textures) {
@@ -67,8 +74,6 @@ void ModelBuilder::addTextures(std::vector<LoadTexture> &textures) {
 
 void ModelBuilder::build(KDTreeSoup &tree, StreamSoup &stream) {
 	hierarchy_.build(tree, stream);
-	if(encoders_)
-		encoders_->finish();
 
 	//only the sink: every block was empty (no valid triangles or points in the input)
 	if(dag_.nodeCount() < 2)

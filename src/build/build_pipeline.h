@@ -8,12 +8,14 @@
 #define BM3D_BUILD_PIPELINE_H
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "build_settings.h"
 #include "fallback_policy.h"
 #include "progress_reporter.h"
+#include "../common/build_profile.h"
 #include "../common/logger.h"
 #include "../format/json_object.h"
 #include "../io/mesh/input_origin.h"
@@ -38,6 +40,8 @@ public:
 		InputOrigin origin;
 		//the warning about a file of single precision positions has been given
 		bool precisionWarned = false;
+		//where the time of the build goes, when BM3D_PROFILE asks for it
+		std::unique_ptr<BuildProfile> profile = BuildProfile::fromEnvironment();
 	};
 
 	//One try at the build, given the settings of the try. It throws what a try that fails throws.

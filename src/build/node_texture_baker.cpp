@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <utility>
 
 #include <vcg/space/rect_packer.h>
@@ -111,7 +113,10 @@ struct Packing {
 } //namespace
 
 NodeTextureBaker::NodeTextureBaker(const Settings &settings, const Logger &logger):
-	maxNodeTextureSide_(settings.maxNodeTextureSide), logger_(logger) {
+	maxNodeTextureSide_(settings.maxNodeTextureSide), logger_(logger), profile_(settings.profile) {
+	atlas_.profile = settings.profile;
+	atlas_.executor = settings.executor;
+	atlas_.budget = settings.budget;
 	atlas_.scale = simplifiedScale(settings.scaling);
 	atlas_.cache_max = settings.maxMemory;
 	//the texture tiles that do not fit in memory are kept next to the other caches
@@ -263,7 +268,7 @@ SpanPlacement placeSpan(float low, float high, int texels) {
 //snapped outwards to whole texels. A chart inside the unit square is cut from the texels of `level`
 //(the rectangle kept inside them); one that runs over an edge of its texture from the texture repeated
 //(see ChartRects), at most maxWrappedSide texels on a side.
-ChartRects chartRects(const Charts &charts, TexAtlas &atlas, int level, int maxWrappedSide) {
+ChartRects chartRects(const Charts &charts, const TexAtlas &atlas, int level, int maxWrappedSide) {
 	ChartRects rects;
 	rects.sizes.resize(charts.boxes.size());
 	rects.origins.resize(charts.boxes.size());
@@ -326,51 +331,91 @@ ChartRects chartRects(const Charts &charts, TexAtlas &atlas, int level, int maxW
 	return rects;
 }
 
-//The texels of the rectangle (x, y, width, height) of a texture repeated in both directions, each
-//repeat period[0] x period[1] texels: read(x, y, width, height) gives a rectangle inside one repeat
-Image readRepeated(const vcg::Point2i &period, int x, int y, int width, int height,
-                   const std::function<Image(int, int, int, int)> &read) {
+//Walks the rectangle (x, y, width, height) of a texture repeated in both directions, each repeat
+//period[0] x period[1] texels, in pieces that each lie inside one repeat: visit(tx, ty, sx, sy, columns,
+//rows) is told where a piece goes in the rectangle (tx, ty) and what it is in the repeat
+template<class Visit>
+void forEachRepeatedPiece(const vcg::Point2i &period, int x, int y, int width, int height, Visit visit) {
 	auto wrap = [](int value, int side) { return ((value % side) + side) % side; };
-	Image image(width, height);
 	for(int ty = 0; ty < height;) {
 		const int sy = wrap(y + ty, period[1]);
 		const int rows = std::min(height - ty, period[1] - sy);
 		for(int tx = 0; tx < width;) {
 			const int sx = wrap(x + tx, period[0]);
 			const int columns = std::min(width - tx, period[0] - sx);
-			image.draw(tx, ty, read(sx, sy, columns, rows));
+			visit(tx, ty, sx, sy, columns, rows);
 			tx += columns;
 		}
 		ty += rows;
 	}
-	return image;
 }
 
-//The texels of chart `chart`, as chartRects placed it
-Image readChart(const Charts &charts, const ChartRects &rects, size_t chart, TexAtlas &atlas, int level,
-                std::map<std::pair<int, std::pair<int, int>>, Image> &smallerRepeats) {
+//A rectangle of a texture at the level of the node
+struct TextureRect {
+	int texture = -1;
+	int x = 0, y = 0, width = 0, height = 0;
+};
+
+//How the texels of one chart are got, as chartRects placed it: the rectangles it reads of the
+//texture in the order it reads them, and where they go in the chart. The reads are known before any
+//texel is: a thread plans them, the thread that builds asks the cache for the tiles in that order,
+//and a thread draws the chart from the tiles.
+struct ChartReads {
+	//the texels of the rectangle cut from the level
+	enum class Kind {
+		Rectangle, //one read, the chart
+		Repeated,  //the texture repeated as a tile at its size: a read for each piece of each repeat
+		Averaged   //the texture made smaller to the repeat of the chart, which is read once for the node
+	};
+	struct Piece {
+		TextureRect from; //of the texture (Rectangle and Repeated) or of its smaller repeat (Averaged)
+		int x = 0, y = 0; //where it goes in the chart
+	};
+	Kind kind = Kind::Rectangle;
+	int width = 0, height = 0;
+	std::vector<Piece> pieces;
+	//Averaged: the whole texture is read when it is the first chart of the node to use this repeat,
+	//and made smaller to `period`, whose key the other charts find it by
+	bool readsWholeTexture = false;
+	TextureRect wholeTexture;
+	vcg::Point2i period;
+	std::pair<int, std::pair<int, int>> repeatKey;
+};
+
+//The reads of chart `chart`; `repeats` holds the smaller repeats that earlier charts of the node read
+ChartReads planChartReads(const Charts &charts, const ChartRects &rects, size_t chart, const TexAtlas &atlas, int level,
+                          std::set<std::pair<int, std::pair<int, int>>> &repeats) {
+	ChartReads reads;
 	const int source = charts.texture[chart];
 	const vcg::Point2i &o = rects.origins[chart];
 	const vcg::Point2i &s = rects.sizes[chart];
-	if(!rects.wrapped[chart])
-		return atlas.read(source, level, o[0], o[1], s[0], s[1]);
+	reads.width = s[0];
+	reads.height = s[1];
+	if(!rects.wrapped[chart]) {
+		reads.pieces.push_back({{source, o[0], o[1], s[0], s[1]}, 0, 0});
+		return reads;
+	}
 
 	const vcg::Point2i &period = rects.periods[chart];
 	const int w = atlas.width(source, level);
 	const int h = atlas.height(source, level);
-	if(period[0] == w && period[1] == h)
-		return readRepeated(period, o[0], o[1], s[0], s[1], [&](int x, int y, int width, int height) {
-			return atlas.read(source, level, x, y, width, height);
+	if(period[0] == w && period[1] == h) {
+		reads.kind = ChartReads::Kind::Repeated;
+		forEachRepeatedPiece(period, o[0], o[1], s[0], s[1], [&](int tx, int ty, int sx, int sy, int columns, int rows) {
+			reads.pieces.push_back({{source, sx, sy, columns, rows}, tx, ty});
 		});
+		return reads;
+	}
 	//the repeat made smaller: the whole texture, averaged down once for the charts of the node
-	auto key = std::make_pair(source, std::make_pair(period[0], period[1]));
-	auto found = smallerRepeats.find(key);
-	if(found == smallerRepeats.end())
-		found = smallerRepeats.emplace(key, atlas.read(source, level, 0, 0, w, h).downscaled(period[0], period[1])).first;
-	const Image &repeat = found->second;
-	return readRepeated(period, o[0], o[1], s[0], s[1], [&](int x, int y, int width, int height) {
-		return repeat.copy(x, y, width, height);
+	reads.kind = ChartReads::Kind::Averaged;
+	reads.period = period;
+	reads.repeatKey = std::make_pair(source, std::make_pair(period[0], period[1]));
+	reads.readsWholeTexture = repeats.insert(reads.repeatKey).second;
+	reads.wholeTexture = {source, 0, 0, w, h};
+	forEachRepeatedPiece(period, o[0], o[1], s[0], s[1], [&](int tx, int ty, int sx, int sy, int columns, int rows) {
+		reads.pieces.push_back({{source, sx, sy, columns, rows}, tx, ty});
 	});
+	return reads;
 }
 
 //The texels of the charts that repeat their texture
@@ -424,7 +469,7 @@ vcg::Point2i storedSizeOf(const vcg::Point2i &finalSize, int maxNodeTextureSide)
 //The vertices of no chart (those of the faces without a texture) point at the middle of the white
 //square packed after the charts, when there is one, and at (0, 0) otherwise.
 void remapTexCoords(TMesh &mesh, const Charts &charts, const ChartRects &rects, const Packing &packing,
-                    TexAtlas &atlas, int level, bool plainChart) {
+                    const TexAtlas &atlas, int level, bool plainChart) {
 	float pdx = 1/(float)packing.finalSize[0];
 	float pdy = 1/(float)packing.finalSize[1];
 	vcg::Point2f plain(0.0f, 0.0f);
@@ -514,29 +559,47 @@ void nodeError(TMesh &mesh, const vcg::Point2i &storedSize, bool simplified, Nod
 
 } //namespace
 
-NodeTexture NodeTextureBaker::bake(TMesh &mesh, int level, bool simplified) {
-	const Charts charts = findCharts(mesh, logger_);
-	const bool plainChart = std::any_of(mesh.face.begin(), mesh.face.end(),
-	                                    [](const TFace &face) { return !face.IsD() && int(face.tex) < 0; });
+//What is decided about the texture of a node before a texel of it is read: the charts, how each is
+//cut and where it is packed, and what is read of the pyramid for them
+struct TexturePlan {
+	Charts charts;
 	ChartRects rects;
 	Packing packing;
+	bool plainChart = false;
+	int maxWrappedSide = 0;
+	vcg::Point2i storedSize;
+	int level = 0;
+	bool simplified = false;
+	//for each chart that has a texture, its reads
+	std::vector<std::pair<size_t, ChartReads>> chartReads;
+};
+
+std::shared_ptr<const TexturePlan> NodeTextureBaker::plan(TMesh &mesh, int level, bool simplified, const Logger &warnings) const {
+	ProfileScope timed(profile_, ProfilePhase::TexturePlan);
+	auto planned = std::make_shared<TexturePlan>();
+	TexturePlan &plan = *planned;
+	plan.level = level;
+	plan.simplified = simplified;
+	plan.charts = findCharts(mesh, warnings);
+	plan.plainChart = std::any_of(mesh.face.begin(), mesh.face.end(),
+	                              [](const TFace &face) { return !face.IsD() && int(face.tex) < 0; });
 	//the charts that repeat their texture are made smaller until they hold no more texels than a node
 	//texture does and the node texture packs, or they are as small as they get: then they only have to pack
 	const int64_t maxTexels = int64_t(maxNodeTextureSide_) * int64_t(maxNodeTextureSide_);
 	int maxWrappedSide = MAX_WRAPPED_CHART_SIDE;
 	for(;; maxWrappedSide /= 2) {
-		rects = chartRects(charts, atlas_, level, maxWrappedSide);
+		plan.rects = chartRects(plan.charts, atlas_, level, maxWrappedSide);
 		const bool smallest = maxWrappedSide / 2 < MIN_WRAPPED_CHART_SIDE;
 		//no side limit (0) puts no limit on the texels; packing is not tried while the charts
 		//are to be made smaller anyway
-		if(!smallest && maxNodeTextureSide_ > 0 && wrappedTexels(rects) > maxTexels)
+		if(!smallest && maxNodeTextureSide_ > 0 && wrappedTexels(plan.rects) > maxTexels)
 			continue;
-		std::vector<vcg::Point2i> sizes = rects.sizes;
-		if(plainChart)
+		std::vector<vcg::Point2i> sizes = plan.rects.sizes;
+		if(plan.plainChart)
 			sizes.push_back(vcg::Point2i(PLAIN_CHART_SIDE, PLAIN_CHART_SIDE));
-		if(packRects(sizes, packing))
+		if(packRects(sizes, plan.packing))
 			break;
-		const bool repeats = std::find(rects.wrapped.begin(), rects.wrapped.end(), true) != rects.wrapped.end();
+		const bool repeats = std::find(plan.rects.wrapped.begin(), plan.rects.wrapped.end(), true) != plan.rects.wrapped.end();
 		if(!repeats || smallest) {
 			//an error, not a blank node texture: the texture coordinates of the node are not
 			//remapped on this path, so its texture would be the size of the failed packing
@@ -545,36 +608,116 @@ NodeTexture NodeTextureBaker::bake(TMesh &mesh, int level, bool simplified) {
 			                          "Try to reduce the size of the nodes using -t (default is 4096)");
 		}
 	}
-	const vcg::Point2i storedSize = storedSizeOf(packing.finalSize, maxNodeTextureSide_);
+	plan.maxWrappedSide = maxWrappedSide;
+	plan.storedSize = storedSizeOf(plan.packing.finalSize, maxNodeTextureSide_);
 
+	std::set<std::pair<int, std::pair<int, int>>> repeats;
+	for(int i = 0; i < (int)plan.charts.boxes.size(); i++) {
+		if(plan.charts.texture[i] < 0) continue;
+		plan.chartReads.emplace_back(size_t(i), planChartReads(plan.charts, plan.rects, size_t(i), atlas_, level, repeats));
+	}
+	return planned;
+}
+
+TextureTiles NodeTextureBaker::touch(const TexturePlan &plan) {
+	ProfileScope timed(profile_, ProfilePhase::TileReads);
+	TextureTiles tiles;
+	const auto ask = [&](const TextureRect &rect) {
+		tiles.reads.push_back(atlas_.plan(rect.texture, plan.level, rect.x, rect.y, rect.width, rect.height));
+	};
+	for(const auto &entry: plan.chartReads) {
+		const ChartReads &reads = entry.second;
+		if(reads.kind == ChartReads::Kind::Averaged) {
+			if(reads.readsWholeTexture)
+				ask(reads.wholeTexture);
+			continue;
+		}
+		for(const ChartReads::Piece &piece: reads.pieces)
+			ask(piece.from);
+	}
+
+	//the tasks that make the tiles, and the memory the tiles take as long as the reads hold them
+	std::set<const void *> seen;
+	uint64_t largestRead = 0;
+	for(const TileRead &read: tiles.reads) {
+		largestRead = std::max(largestRead, uint64_t(4) * read.width * read.height);
+		for(const TileUse &use: read.uses) {
+			if(!seen.insert(use.tile.pixels.identity()).second)
+				continue;
+			tiles.pinnedBytes += use.tile.bytes();
+			if(!use.tile.pixels.isDone())
+				tiles.tasks.push_back(use.tile.pixels);
+		}
+	}
+	//the node texture and the copy that is turned over, and the largest rectangle with the one it is made of
+	const uint64_t canvas = uint64_t(4) * plan.packing.finalSize[0] * plan.packing.finalSize[1];
+	tiles.workingBytes = tiles.pinnedBytes + 2 * canvas + 2 * largestRead;
+	return tiles;
+}
+
+void NodeTextureBaker::waitFor(const TextureTiles &tiles) {
+	atlas_.workers().waitAll(tiles.tasks);
+}
+
+NodeTexture NodeTextureBaker::compose(TMesh &mesh, const TexturePlan &plan, TextureTiles &tiles) const {
+	const Charts &charts = plan.charts;
+	const ChartRects &rects = plan.rects;
+	const Packing &packing = plan.packing;
+
+	std::unique_ptr<ProfileScope> timed(new ProfileScope(profile_, ProfilePhase::TextureCompose));
 	Image image(packing.finalSize[0], packing.finalSize[1]);
 	image.fill(Image::rgb(127, 127, 127));
 
-	remapTexCoords(mesh, charts, rects, packing, atlas_, level, plainChart);
+	remapTexCoords(mesh, charts, rects, packing, atlas_, plan.level, plan.plainChart);
 
 	NodeTexture result;
-	nodeError(mesh, storedSize, simplified, result);
+	nodeError(mesh, plan.storedSize, plan.simplified, result);
 	result.wrappedTexels = wrappedTexels(rects);
-	result.wrappedSideLimit = result.wrappedTexels > 0 ? maxWrappedSide : 0;
+	result.wrappedSideLimit = result.wrappedTexels > 0 ? plan.maxWrappedSide : 0;
 
-	//copy the charts into the image using the mapping
+	//copy the charts into the image using the mapping, each from the reads the plan made for it
+	timed.reset(new ProfileScope(profile_, ProfilePhase::TileReads));
 	std::map<std::pair<int, std::pair<int, int>>, Image> smallerRepeats;
-	for(int i = 0; i < (int)charts.boxes.size(); i++) {
-		int source = charts.texture[i];
-		if(source < 0) continue;
-
-		Image rect = readChart(charts, rects, size_t(i), atlas_, level, smallerRepeats);
-		if(i < (int)packing.mapping.size())
-			image.draw(packing.mapping[i][0], packing.mapping[i][1], rect);
+	size_t next = 0;
+	//the tiles of a read are let go of when it is drawn: the cache may have spilled them meanwhile
+	const auto take = [&]() {
+		TileRead &read = tiles.reads[next++];
+		Image rect = read.compose();
+		read.uses.clear();
+		return rect;
+	};
+	for(const auto &entry: plan.chartReads) {
+		const size_t chart = entry.first;
+		const ChartReads &reads = entry.second;
+		Image rect;
+		if(reads.kind == ChartReads::Kind::Rectangle) {
+			rect = take();
+		} else {
+			rect = Image(reads.width, reads.height);
+			if(reads.kind == ChartReads::Kind::Repeated) {
+				for(const ChartReads::Piece &piece: reads.pieces)
+					rect.draw(piece.x, piece.y, take());
+			} else {
+				auto found = smallerRepeats.find(reads.repeatKey);
+				if(reads.readsWholeTexture)
+					found = smallerRepeats.emplace(reads.repeatKey, take().downscaled(reads.period[0], reads.period[1])).first;
+				const Image &repeat = found->second;
+				for(const ChartReads::Piece &piece: reads.pieces)
+					rect.draw(piece.x, piece.y, repeat.copy(piece.from.x, piece.from.y, piece.from.width, piece.from.height));
+			}
+		}
+		if(chart < packing.mapping.size())
+			image.draw(packing.mapping[chart][0], packing.mapping[chart][1], rect);
 	}
-	if(plainChart) {
+	timed.reset(new ProfileScope(profile_, ProfilePhase::TextureCompose));
+	if(plan.plainChart) {
 		Image white(PLAIN_CHART_SIDE, PLAIN_CHART_SIDE);
 		white.fill(Image::rgb(255, 255, 255));
 		const vcg::Point2i &corner = packing.mapping[rects.sizes.size()];
 		image.draw(corner[0], corner[1], white);
 	}
 
-	image = image.mirrored().downscaled(storedSize[0], storedSize[1]);
+	image = image.mirrored().downscaled(plan.storedSize[0], plan.storedSize[1]);
 	//the alpha of a cutout, averaged by the levels and by the downscaling, is cut at half: the node
 	//texture is drawn or cut out, texel by texel
 	image.binarizeAlpha();
@@ -587,6 +730,13 @@ NodeTexture NodeTextureBaker::bake(TMesh &mesh, int level, bool simplified) {
 	blankUndrawnTexels(image, triangles);
 	result.image = image;
 	return result;
+}
+
+NodeTexture NodeTextureBaker::bake(TMesh &mesh, int level, bool simplified) {
+	const std::shared_ptr<const TexturePlan> planned = plan(mesh, level, simplified, logger_);
+	TextureTiles tiles = touch(*planned);
+	waitFor(tiles);
+	return compose(mesh, *planned, tiles);
 }
 
 } //namespace

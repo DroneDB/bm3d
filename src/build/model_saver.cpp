@@ -7,9 +7,49 @@
 #include "model_saver.h"
 
 #include "../common/error.h"
+#include "../common/ordered_executor.h"
 #include "../format/bm3d_writer.h"
 
 namespace bm3d::detail {
+
+namespace {
+
+//A node as the file has it: its record, its patches and the bytes corto wrote for it
+struct CompressedNode {
+	NodeRecord record;
+	std::vector<PatchRecord> patches;
+	std::vector<unsigned char> stream;
+};
+
+//Compresses the node `index` from the bytes of its chunk. The counts and the ends of the patches are the
+//encoder's: it dropped the degenerate triangles.
+CompressedNode compressNode(const NodeCompressor &compressor, const Node &node, uint32_t index,
+                            const std::vector<unsigned char> &chunk, std::vector<PatchRecord> &nodePatches,
+                            const std::vector<uint32_t> &patchEnds) {
+	const EncodedNode encoded = compressor.compress(chunk.data(), node.nvert, node.nface, patchEnds);
+
+	CompressedNode done;
+	done.record.error = node.error;
+	done.record.vertexCount = encoded.vertexCount;
+	done.record.faceCount = encoded.faceCount;
+	for(int k = 0; k < 4; k++)
+		done.record.cone[k] = node.cone.n[k];
+	for(int k = 0; k < 3; k++)
+		done.record.sphere.center[k] = node.sphere.Center()[k];
+	done.record.sphere.radius = node.sphere.Radius();
+	done.record.tightRadius = node.tight_radius;
+
+	if(nodePatches.size() != encoded.groupEnds.size())
+		throw Error("the encoder of node " + std::to_string(index) + " returned " + std::to_string(encoded.groupEnds.size()) +
+		            " groups for " + std::to_string(nodePatches.size()) + " patches");
+	for(size_t p = 0; p < nodePatches.size(); p++)
+		nodePatches[p].triangleOffset = encoded.groupEnds[p];
+	done.patches = std::move(nodePatches);
+	done.stream = encoded.stream;
+	return done;
+}
+
+} //namespace
 
 void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::string &filename, const std::string &metadata,
                       WorkProgress *progress) const {
@@ -47,39 +87,36 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 	if(progress)
 		progress->expect(uint64_t(sink) + textures.count());
 
-	//NODES
+	//NODES: compressed on the threads, written in the order of the graph
+	OrderedExecutor &executor = workers_.executor;
+	OrderedResults<CompressedNode> compressed(executor, [&](const CompressedNode &done) {
+		writer.addNode(done.record, done.patches.data(), done.patches.size(), done.stream.data(), done.stream.size());
+		if(progress)
+			progress->advance(1);
+	});
+	const size_t window = executor.workerCount() == 0 ? 1 : size_t(2 * executor.threads() + 2);
 	for(uint32_t i = 0; i < sink; i++) {
+		while(compressed.pending() >= window)
+			compressed.commitOne();
 		const Node &node = nodes[i];
 		std::vector<uint32_t> patchEnds;
 		for(uint32_t p = node.first_patch; p < nodes[i + 1].first_patch; p++)
 			patchEnds.push_back(patches[p].triangleOffset);
 
+		//A chunk of the graph is mapped until the next one is asked for, so the thread that compresses
+		//the node is given a copy of it
+		const size_t chunkBytes = size_t(dag.chunks().chunkSize(node.chunk));
 		const unsigned char *memory = dag.chunks().getChunk(node.chunk);
-		const EncodedNode encoded = compressor.compress(memory, node.nvert, node.nface, patchEnds);
-
-		//the counts and the ends of the patches are the encoder's: it dropped the degenerate triangles
-		NodeRecord record;
-		record.error = node.error;
-		record.vertexCount = encoded.vertexCount;
-		record.faceCount = encoded.faceCount;
-		for(int k = 0; k < 4; k++)
-			record.cone[k] = node.cone.n[k];
-		for(int k = 0; k < 3; k++)
-			record.sphere.center[k] = node.sphere.Center()[k];
-		record.sphere.radius = node.sphere.Radius();
-		record.tightRadius = node.tight_radius;
-
+		std::vector<unsigned char> chunk(memory, memory + chunkBytes);
 		std::vector<PatchRecord> nodePatches(patches.begin() + node.first_patch, patches.begin() + nodes[i + 1].first_patch);
-		if(nodePatches.size() != encoded.groupEnds.size())
-			throw Error("the encoder of node " + std::to_string(i) + " returned " + std::to_string(encoded.groupEnds.size()) +
-			            " groups for " + std::to_string(nodePatches.size()) + " patches");
-		for(size_t p = 0; p < nodePatches.size(); p++)
-			nodePatches[p].triangleOffset = encoded.groupEnds[p];
-
-		writer.addNode(record, nodePatches.data(), nodePatches.size(), encoded.stream.data(), encoded.stream.size());
-		if(progress)
-			progress->advance(1);
+		const ByteBudget::Hold hold = workers_.budget.reserve(2 * uint64_t(chunkBytes));
+		compressed.push(executor.submit([&compressor, node, i, hold, chunk = std::move(chunk), nodePatches = std::move(nodePatches),
+		                                 patchEnds = std::move(patchEnds)]() mutable {
+			return compressNode(compressor, node, i, chunk, nodePatches, patchEnds);
+		}));
+		compressed.commitReady();
 	}
+	compressed.commitAll();
 
 	//TEXTURES
 	std::vector<unsigned char> image;

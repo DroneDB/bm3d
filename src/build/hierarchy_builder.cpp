@@ -11,8 +11,9 @@
 
 namespace bm3d::detail {
 
-HierarchyBuilder::HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels, WorkProgress *progress):
-	settings_(settings), dag_(dag), levels_(levels), progress_(progress) {
+HierarchyBuilder::HierarchyBuilder(const Settings &settings, ModelDag &dag, LevelBuilder &levels, WorkProgress *progress,
+                                   BuildProfile *profile):
+	settings_(settings), dag_(dag), levels_(levels), progress_(progress), profile_(profile) {
 }
 
 uint64_t HierarchyBuilder::plannedTriangles(uint64_t triangles, int keepLevels, float scaling, unsigned int topNodeFaces) {
@@ -48,12 +49,15 @@ void HierarchyBuilder::build(KDTreeSoup &tree, StreamSoup &stream) {
 	uint64_t expectedTotal = 0;  //what progress_ has been told to expect
 	float textureScale = 1.0f; //the side of this level's textures relative to the level below
 	do {
-		tree.clear();
-		if(level % 2) tree.setAxesDiagonal();
-		else tree.setAxesOrthogonal();
+		{
+			ProfileScope timed(profile_, ProfilePhase::KdTree);
+			tree.clear();
+			if(level % 2) tree.setAxesDiagonal();
+			else tree.setAxesOrthogonal();
 
-		tree.load(&stream);
-		stream.Stream::clear(); //not the clear of the triangles it holds
+			tree.load(&stream);
+			stream.Stream::clear(); //not the clear of the triangles it holds
+		}
 		if(skipSimplifyLevels < 0)
 			skipSimplifyLevels = settings_.hasTextures
 				? NodeTextureBaker::textureOnlyLevels(tree.medianTexelsPerTriangle(), settings_.scaling) : 0;

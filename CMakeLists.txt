@@ -134,10 +134,10 @@ add_library(bm3d_core STATIC
     src/build/progress_reporter.cpp
     src/build/texel_blanking.cpp
     src/build/texpyramid.cpp
-    src/build/texture_encoder_pool.cpp
     src/build/tmesh.cpp
     src/common/cone.cpp
     src/common/mappedfile.cpp
+    src/common/ordered_executor.cpp
     src/common/scratchfile.cpp
     src/common/textfile.cpp
     src/common/virtualarray.cpp

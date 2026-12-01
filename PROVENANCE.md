@@ -8,7 +8,7 @@ named by their commit names.
 | Part | Upstream | Fork or pin used here |
 |---|---|---|
 | Nexus builder | https://github.com/cnr-isti-vclab/nexus, `master` at `f29e8fd1182b2a1c0c512add99c7edfc8e146680` | https://github.com/DroneDB/nexus at `847f024bf7cc0beb078868749bc7669748c0aa3d` |
-| VCGLib | https://github.com/cnr-isti-vclab/vcglib, `devel`, commit `03484542632225739ca96b28afcde38267561323` | the same upstream commit plus 12 patches (`third_party/vcg-patches/`) |
+| VCGLib | https://github.com/cnr-isti-vclab/vcglib, `devel`, commit `03484542632225739ca96b28afcde38267561323` | the same upstream commit plus 13 patches (`third_party/vcg-patches/`) |
 | corto | https://github.com/cnr-isti-vclab/corto, `master`, commit `d240e69306a39417c098475d7002eb16b7264248` | the same upstream commit plus 6 patches (`third_party/corto-patches/`) |
 | API and command line wrapper | none | https://github.com/DroneDB/libnexus at `18acb8c161fd85d1eb614d8be0f8b4dae5fe16f1` (`nxs.cpp`, `nxs.h`, `ddb_nexus_main.cpp`) |
 | Web viewer (added with the release that ships `web/`) | the JavaScript in `html/js` of Nexus, commit `d805432` | the same, with fixes recorded in `web/` |
@@ -84,6 +84,15 @@ libraries.
 which the PLY loader reports as warnings; there a skipped line cannot change how the data is read.
 After an element, or as the rest of a line too long for the buffer, it is a syntax error as before.
 
+`0013` (HeDo) makes the mutable statics that the simplification and the rectangle packer use local to
+a thread, so that the builder simplifies the nodes of a level on several threads: the vertices whose
+write flag a collapse cleared (`WV`), the temporary quadrics and the parameters of the textured collapse
+(`TDp`, `TDp3`, `Params`), the counters of the failures (`FailStat`), the mark of the heap elements that
+are out of date (`GlobalMark`), the text of `Info`, the error threshold of a quadric (`RelativeErrorThr`),
+the statistics of `RectPacker` and the index of a texture coordinate that has none. Each starts as the
+static did, and the order of the collapses reads none of them, so the output is the one of one thread. The
+serial number of `0008` stays shared (an atomic): only the order of the numbers one simplification takes counts.
+
 ## Files taken and how to repeat it
 
 | Directory | List and manifest | Script |
@@ -122,7 +131,7 @@ modified, since the namespace and the type names changed).
 
 | Upstream path (in `src/`) | Now |
 |---|---|
-| `nxsbuild/` | `src/build/` (the kd-tree, the meshes, the texture atlas and the builder), `src/io/mesh/` (`meshloader`, `objloader`, `plyloader`, `stlloader`, `meshstream`, `trianglesoup`) and `src/io/image/` (`image`; `imageio` is split into `image_decoder`, `tiff_decoder`, `stb_decoder` and `webp_codec`, `imagejpeg` is `jpeg_codec`); `nexusbuilder.{h,cpp}` was `builder.{h,cpp}` and is split: `level_builder` (one level: `processBlock`), `node_texture_baker` and `texel_blanking` (`extractNodeTex`, `blankUndrawnTexels`), `texture_encoder_pool` and `node_texture_store` (the encoding and storing of node textures), `model_dag` and `dag_ops` (the nodes and `NodeBox`, `NVertex`, `reverseDag`, `saturate`, `uniformNormals`), `hierarchy_builder` (`create`), `model_saver` (`save`) and `model_builder` (puts them together); the manifest records `level_builder` as the new place of the file |
+| `nxsbuild/` | `src/build/` (the kd-tree, the meshes, the texture atlas and the builder), `src/io/mesh/` (`meshloader`, `objloader`, `plyloader`, `stlloader`, `meshstream`, `trianglesoup`) and `src/io/image/` (`image`; `imageio` is split into `image_decoder`, `tiff_decoder`, `stb_decoder` and `webp_codec`, `imagejpeg` is `jpeg_codec`); `nexusbuilder.{h,cpp}` was `builder.{h,cpp}` and is split: `level_builder` (one level: `processBlock`), `node_texture_baker` and `texel_blanking` (`extractNodeTex`, `blankUndrawnTexels`), `ordered_executor` (the threads of the build; it replaced the pool that encoded the node textures) and `node_texture_store` (the storing of node textures), `model_dag` and `dag_ops` (the nodes and `NodeBox`, `NVertex`, `reverseDag`, `saturate`, `uniformNormals`), `hierarchy_builder` (`create`), `model_saver` (`save`) and `model_builder` (puts them together); the manifest records `level_builder` as the new place of the file |
 | `nxsedit/extractor.{h,cpp}` | `src/compress/compressor.{h,cpp}` |
 | `common/nexusdata.{h,cpp}`, `common/nexusfile.h`, `common/stdnexusfile.{h,cpp}`, `common/dag.h`, `common/signature.h`, `common/traversal.{h,cpp}` | removed (see "The container" below) |
 | `nxszip/` | removed (see below) |

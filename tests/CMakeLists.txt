@@ -92,13 +92,14 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/json_object_test.cpp
     unit/mesh_loader_registry_test.cpp
     unit/metadata_test.cpp
+    unit/node_texture_store_test.cpp
+    unit/ordered_executor_test.cpp
     unit/obj_materials_test.cpp
     unit/progress_reporter_test.cpp
     unit/scratch_errors_test.cpp
     unit/sha256_test.cpp
     unit/simplification_test.cpp
     unit/texel_blanking_test.cpp
-    unit/texture_encoder_pool_test.cpp
     unit/texture_tiling_test.cpp
     unit/tiled_weight_test.cpp
     unit/tone_map_test.cpp

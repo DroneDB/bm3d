@@ -121,7 +121,10 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	StreamSoup stream(cacheBase + "_stream", loaders_, logger_);
 	stream.setMaxMemory(maxMemory);
 	stream.setReadProgress(run.progress.work());
-	readMesh(stream, input);
+	{
+		ProfileScope timed(run.profile.get(), ProfilePhase::ReadingMesh);
+		readMesh(stream, input);
+	}
 	run.origin = stream.origin();
 	warnOfSinglePrecision(input, stream, run);
 
@@ -143,9 +146,10 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 	// as the output (the per-build temp folder), so they do not leak into the process working
 	// directory and are reclaimed with it.
 	const ColorSource colors = stream.hasFaceColors() ? ColorSource::Faces : ColorSource::Vertices;
-	ModelBuilder model(settings_, attempt.threads, layout, colors, cacheDir, logger_, run.progress.work());
+	ModelBuilder model(settings_, attempt.threads, layout, colors, cacheDir, logger_, run.progress.work(), run.profile.get());
 	if(layout.texCoords) {
 		run.progress.begin(BuildPhase::ReadingTextures);
+		ProfileScope timed(run.profile.get(), ProfilePhase::ReadingTextures);
 		readingInput([&] { model.addTextures(stream.textures); });
 	}
 
@@ -158,12 +162,16 @@ void BuildPipeline::buildOnce(const std::string &input, const std::string &outpu
 
 	// Build the hierarchy
 	run.progress.begin(BuildPhase::BuildingLevels);
-	model.build(*tree, stream);
+	{
+		ProfileScope timed(run.profile.get(), ProfilePhase::BuildingLevels);
+		model.build(*tree, stream);
+	}
 
 	// The file is written under another name in its folder and given its name only once it is
 	// complete: a save that fails (or a process killed while saving) leaves no half file under
 	// the output name, and does not remove one an earlier build left there.
 	run.progress.begin(BuildPhase::Saving);
+	ProfileScope timed(run.profile.get(), ProfilePhase::Saving);
 	model.save(output, metadata);
 }
 
@@ -181,6 +189,8 @@ InputOrigin BuildPipeline::build(const std::string &input, const std::string &ou
 	for(;;) {
 		try {
 			run.progress.beginAttempt();
+			if(run.profile)
+				run.profile->reset();
 			makeTry(attempt, run);
 			break;
 		} catch(const TexturePackingError &error) {
@@ -202,6 +212,8 @@ InputOrigin BuildPipeline::build(const std::string &input, const std::string &ou
 	//report of a build that is done comes before a warning that throws.
 	for(const std::string &warning: policy.summary(attempt))
 		warn(logger_, warning);
+	if(run.profile)
+		run.profile->report(logger_);
 	run.progress.finish();
 	return run.origin;
 }
