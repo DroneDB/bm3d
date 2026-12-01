@@ -186,7 +186,10 @@ private:
 //node that needs more than the whole budget is built alone.
 //
 //Only the calling thread reserves, and the tasks it waits for were all submitted before: they do not
-//wait for it, so the wait ends.
+//wait for it, so the wait ends. For that a hold lives in the closure of the task that uses the bytes
+//and goes with it when it has run; a result that waits to be taken by the calling thread holds none (the
+//calling thread bounds those itself), because the calling thread must never wait for the budget while
+//what holds it is waiting for the calling thread.
 class ByteBudget {
 public:
 	//What a reservation holds: the bytes are given back when the last copy is gone
