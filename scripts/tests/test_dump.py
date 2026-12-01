@@ -8,7 +8,9 @@ golden files in BM3D_GOLDEN_DIR when it is set.
 
   python3 -m unittest discover -s scripts/tests
 """
+import contextlib
 import glob
+import io
 import math
 import os
 import struct
@@ -160,6 +162,81 @@ class ReaderTest(unittest.TestCase):
         self.refused(f.data, "bad index", "patch %d of node %d names texture 999" % (last_of_late, late))
         f.put_u32(f.patch(last_of_late) + 8, texture)
         self.refused(f.data, "bad index", "node %d has patches with different textures" % early)
+
+
+def written_to(folder, name, data):
+    path = os.path.join(folder, name)
+    with open(path, "wb") as handle:
+        handle.write(data)
+    return path
+
+
+def textures_after_the_nodes(path):
+    """The bytes of a file with the order of bm3d 1.3.0 and before: every payload, then every texture,
+    which is what the offsets of the index say"""
+    model = dump.Bm3dFile(path)
+    with open(path, "rb") as handle:
+        data = bytearray(handle.read())
+    out = bytearray(data[:model.index_offset + model.index_length])
+    texture_table = model.index_offset + ((56 * model.node_count + 12 * model.patch_count + 7) // 8) * 8
+    for node in range(model.n_real_nodes):
+        struct.pack_into("<Q", out, model.index_offset + 56 * node, len(out))
+        out += model.payload(node)
+        out += bytes(-len(out) % 8)
+    for texture in range(model.texture_count):
+        begin, end = model.texture_span(texture)
+        struct.pack_into("<Q", out, texture_table + 16 * texture, len(out))
+        out += data[begin:end]
+        out += bytes(-len(out) % 8)
+    struct.pack_into("<Q", out, 64, len(out))
+    out += data[model.metadata_offset:]
+    return bytes(out)
+
+
+class LayoutTest(unittest.TestCase):
+    """dump.py layout and dump.py chunks, on the textured terrain of the viewer's fixtures (ten
+    nodes, each with a texture of its own)"""
+
+    def setUp(self):
+        self.terrain = os.path.join(FIXTURES, "terrain.bm3d")
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.old = written_to(self.folder.name, "old.bm3d", textures_after_the_nodes(self.terrain))
+
+    def run_quiet(self, function, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status = function(*args)
+        return status, out.getvalue()
+
+    def test_the_terrain_of_the_fixtures_has_each_texture_after_its_node(self):
+        placement = dump.texture_placement(dump.Bm3dFile(self.terrain))
+        self.assertGreater(dump.Bm3dFile(self.terrain).texture_count, 1)
+        self.assertEqual(placement["misplaced"], [])
+        self.assertEqual(placement["followed"], dump.Bm3dFile(self.terrain).texture_count)
+        self.assertEqual(self.run_quiet(dump.run_layout, self.terrain)[0], 0)
+
+    def test_a_file_with_the_textures_after_the_nodes_is_not_in_that_order_and_is_a_valid_file(self):
+        model = dump.Bm3dFile(self.old)  # opens: every check of the format passes
+        self.assertNotEqual(model.content_hash(), dump.Bm3dFile(self.terrain).content_hash())
+        self.assertEqual(self.run_quiet(dump.run_layout, self.old)[0], 1)
+        self.assertGreater(len(dump.texture_placement(model)["misplaced"]), 0)
+
+    def test_the_same_chunks_in_the_two_orders_are_the_same_chunks(self):
+        status, text = self.run_quiet(dump.run_chunks, self.old, self.terrain)
+        self.assertEqual(status, 0, text)
+        self.assertIn("SAME CHUNKS", text)
+
+    def test_a_changed_byte_of_a_payload_or_of_a_texture_is_not(self):
+        model = dump.Bm3dFile(self.terrain)
+        for kind, begin in (("payload", int(model.nodes["payload_offset"][3]) + 5), ("texture", model.texture_span(2)[0] + 20)):
+            with self.subTest(kind=kind):
+                with open(self.terrain, "rb") as handle:
+                    data = bytearray(handle.read())
+                data[begin] ^= 0x55
+                changed = written_to(self.folder.name, kind + ".bm3d", bytes(data))
+                status, text = self.run_quiet(dump.run_chunks, self.old, changed)
+                self.assertEqual(status, 1, text)
+                self.assertIn("DIFFERENT", text)
 
 
 if __name__ == "__main__":

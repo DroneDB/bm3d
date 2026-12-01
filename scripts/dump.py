@@ -16,6 +16,19 @@ same build.
       Exit status 0 when only the container differs, 1 when something else does, 2 for a file
       that cannot be read.
 
+  dump.py layout FILE
+      where the textures are: whether the texture of each textured node starts at the first multiple
+      of 8 after its payload (a texture that several nodes name follows the first of them, and a
+      texture that no node names comes after the last node), which is what bm3d 1.4.0 writes
+      (section 2: another order is valid, and a reader does not assume this one). Exit status 0
+      when the file has that order, 1 when not, 2 for a file that cannot be read.
+  dump.py chunks OLD.bm3d NEW.bm3d
+      whether two files hold the same chunks, the payloads of the nodes and the textures: the same
+      node table but for the offsets, the same patches, the same bytes in every payload and every
+      texture (each by its number), and so the same multiset of chunks, whatever order they lie in.
+      It is how a change of the order of the file is shown to change nothing else. Exit status 0 when
+      they are the same, 1 when not, 2 for a file that cannot be read.
+
 This is a second reader, written from the specification with no code of src/format/, so that the
 golden files are read by an implementation of their own (the viewer's reader in web/src/format.js
 is the third). It needs numpy.
@@ -26,6 +39,7 @@ Nexus container wrote the counts the builder gave the encoder, the new one write
 encoder left (it drops degenerate triangles and the vertices only they use; section 12).
 """
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -425,6 +439,99 @@ def open_model(path):
     return Format0File(path)
 
 
+# --- where the chunks are ------------------------------------------------------------------------
+def texture_placement(model):
+    """How the file lays its textures out, as a dict: `followed` (textured nodes whose texture starts
+    at the first multiple of 8 after the payload and that are the first to name it), `shared` (nodes
+    that name a texture an earlier node names), `misplaced` (first users whose texture is somewhere
+    else), `unused` (textures no node names) and `unused_last` (they all come after the last node and
+    in the order of their numbers)."""
+    first_user = {}
+    placement = {"followed": 0, "shared": 0, "misplaced": [], "unused": [], "unused_last": True}
+    for node in range(model.n_real_nodes):
+        textures = model.node_textures(node)
+        if not textures:
+            continue
+        texture = textures[0]
+        if texture in first_user:
+            placement["shared"] += 1
+            continue
+        first_user[texture] = node
+        end = _align(int(model.nodes["payload_offset"][node]) + int(model.nodes["payload_length"][node]))
+        if int(model.textures["offset"][texture]) == end:
+            placement["followed"] += 1
+        else:
+            placement["misplaced"].append(node)
+    placement["unused"] = [t for t in range(model.texture_count) if t not in first_user]
+    last_payload = max((_align(int(model.nodes["payload_offset"][n]) + int(model.nodes["payload_length"][n]))
+                        for n in range(model.n_real_nodes)), default=0)
+    offsets = [int(model.textures["offset"][t]) for t in placement["unused"]]
+    placement["unused_last"] = all(o >= last_payload for o in offsets) and offsets == sorted(offsets)
+    return placement
+
+
+def run_layout(path):
+    try:
+        model = Bm3dFile(path)
+    except (OSError, ModelFileError) as error:
+        print("dump.py: %s" % error, file=sys.stderr)
+        return 2
+    placement = texture_placement(model)
+    print("file          %s (%d bytes)" % (model.path, model.size))
+    print("textures      %d, for %d nodes" % (model.texture_count, model.n_real_nodes))
+    print("followed      %d textures start at the first multiple of 8 after the payload of the first node that names them"
+          % placement["followed"])
+    print("shared        %d nodes name a texture an earlier node names" % placement["shared"])
+    print("misplaced     %d%s" % (len(placement["misplaced"]), " (first: node %d)" % placement["misplaced"][0] if placement["misplaced"] else ""))
+    print("unused        %d%s" % (len(placement["unused"]), "" if placement["unused_last"] else ", not all after the last node"))
+    ok = not placement["misplaced"] and placement["unused_last"]
+    print("\n%s" % ("each texture follows its node" if ok else "NOT the order of bm3d 1.4.0"))
+    return 0 if ok else 1
+
+
+def run_chunks(old_path, new_path):
+    try:
+        old = Bm3dFile(old_path)
+        new = Bm3dFile(new_path)
+    except (OSError, ModelFileError) as error:
+        print("dump.py: %s" % error, file=sys.stderr)
+        return 2
+    report = Report()
+    print("old  %s  %d bytes, content hash %s" % (old.path, old.size, old.content_hash()))
+    print("new  %s  %d bytes, content hash %s" % (new.path, new.size, new.content_hash()))
+    print("size %+d bytes (%+.4f%%)" % (new.size - old.size, 100.0 * (new.size - old.size) / old.size))
+    report.add("counts", (old.node_count, old.patch_count, old.texture_count) == (new.node_count, new.patch_count, new.texture_count),
+               "%d nodes with the sink, %d patches, %d textures and %d" % (old.node_count, old.patch_count, old.texture_count, new.texture_count))
+    if report.failed:
+        return 1
+    fields = [name for name in NODE_DTYPE.names if name != "payload_offset"]
+    node_table = all(bool((old.nodes[name] == new.nodes[name]).all()) for name in fields)
+    report.add("node table but the offsets", node_table, "%d records" % old.node_count)
+    report.add("patches", bool((old.patches == new.patches).all()), "%d patches" % old.patch_count)
+    report.add("header but the sizes of the sections", old.vertex_layout == new.vertex_layout and old.face_layout == new.face_layout
+               and old.flags == new.flags and (old.nvert, old.nface) == (new.nvert, new.nface) and bool((old.sphere == new.sphere).all()), "")
+
+    def digest(chunk):
+        return hashlib.sha256(chunk).hexdigest()
+
+    payloads = [(digest(old.payload(n)), digest(new.payload(n))) for n in range(old.n_real_nodes)]
+    images = [(digest(old.read(*_span(old, t))), digest(new.read(*_span(new, t)))) for t in range(old.texture_count)]
+    differing = [n for n, (a, b) in enumerate(payloads) if a != b]
+    report.add("payload of each node", not differing, "%d nodes, %d differ" % (len(payloads), len(differing)))
+    differing = [t for t, (a, b) in enumerate(images) if a != b]
+    report.add("bytes of each texture", not differing, "%d textures, %d differ" % (len(images), len(differing)))
+    old_chunks = collections.Counter([a for a, _ in payloads] + [a for a, _ in images])
+    new_chunks = collections.Counter([b for _, b in payloads] + [b for _, b in images])
+    report.add("multiset of chunks", old_chunks == new_chunks, "%d payloads and textures, %d different" % (sum(old_chunks.values()), len(old_chunks)))
+    print("\n%s" % ("SAME CHUNKS: only their order differs" if not report.failed else "DIFFERENT"))
+    return 1 if report.failed else 0
+
+
+def _span(model, texture):
+    begin, end = model.texture_span(texture)
+    return begin, end - begin
+
+
 # --- printing ----------------------------------------------------------------------------------
 def describe_layout(slots):
     return ", ".join("%s x %d" % (ATTRIBUTE_NAMES[t] if t < len(ATTRIBUTE_NAMES) else t, n) for t, n in slots if t)
@@ -580,6 +687,16 @@ def main(argv=None):
         parser.add_argument("new", metavar="NEW.bm3d")
         options = parser.parse_args(argv[1:])
         return run_compare(options.old, options.new)
+    if argv and argv[0] == "layout":
+        parser = argparse.ArgumentParser(prog="dump.py layout", description="where the textures of a .bm3d file are")
+        parser.add_argument("file", metavar="FILE")
+        return run_layout(parser.parse_args(argv[1:]).file)
+    if argv and argv[0] == "chunks":
+        parser = argparse.ArgumentParser(prog="dump.py chunks", description="whether two .bm3d files hold the same payloads and textures")
+        parser.add_argument("old", metavar="OLD.bm3d")
+        parser.add_argument("new", metavar="NEW.bm3d")
+        options = parser.parse_args(argv[1:])
+        return run_chunks(options.old, options.new)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", metavar="FILE", help="a .bm3d file")
     parser.add_argument("--nodes", action="store_true", help="the table of nodes")
