@@ -20,6 +20,7 @@ class TiffDecoder: public ImageDecoder {
 public:
 	bool matches(const unsigned char *data, size_t size) const override;
 	bool decode(const unsigned char *data, size_t size, Image &image, std::string &error) const override;
+	bool measure(const unsigned char *data, size_t size, ImageCost &cost) const override;
 	bool addWideSamples(const unsigned char *data, size_t size, SampleHistogram &samples) const override;
 	bool decodeToneMapped(const unsigned char *data, size_t size, const ToneMap &toneMap, Image &image,
 	                      std::string &error) const override;

@@ -19,10 +19,14 @@
 #include "io/image/stb_decoder.h"
 #include "io/image/tiff_decoder.h"
 #include "io/image/webp_codec.h"
+#include "model_files.h"
+#include "pictures.h"
+#include "temp_dir.h"
 
 namespace {
 
 using namespace bm3d::detail;
+using namespace bm3dtest;
 
 // A decoder that takes the data starting with `magic` and makes a 1x1 image of `color`
 class FakeDecoder : public ImageDecoder {
@@ -34,6 +38,10 @@ public:
     bool decode(const unsigned char*, size_t, Image& image, std::string&) const override {
         image = Image(1, 1);
         image.fill(color_);
+        return true;
+    }
+    bool measure(const unsigned char*, size_t, ImageCost& cost) const override {
+        cost.pixels = 4;
         return true;
     }
 
@@ -141,6 +149,100 @@ TEST(ImageDecoderRegistry, whatTheEncodersWriteIsReadBackByTheStandardRegistry) 
         EXPECT_EQ(back.width(), 32);
         EXPECT_EQ(back.height(), 24);
     }
+}
+
+// What the header of a file says that reading it takes
+ImageCost costOf(const fs::path& file) {
+    ImageCost cost;
+    EXPECT_TRUE(measureImage(pathToUtf8(file), cost)) << file;
+    return cost;
+}
+
+TEST(ImageCost, thePixelsOfEveryFormatAreKnownFromItsHeader) {
+    TempDir dir;
+    const Raster raster = makeRaster(70, 50, 3, [](int band, int x, int y) { return double((x * 3 + y * 5 + band) % 256); });
+    std::vector<fs::path> files = {dir.file("t.jpg"), dir.file("t.png"), dir.file("t.bmp"), dir.file("t.webp"), dir.file("t16.png")};
+    writeJpeg(files[0], raster);
+    writePng(files[1], raster);
+    writeBmp(files[2], raster);
+    writeWebp(files[3], raster);
+    writeRgb16Png(files[4], 70, 50, std::vector<uint16_t>(70 * 50 * 3, 1000));
+#ifdef BM3D_WITH_TIFF
+    files.push_back(dir.file("t.tif"));
+    writeTiff(files.back(), raster);
+#endif
+    for (const fs::path& file : files) {
+        std::string error;
+        const Image image = loadImage(pathToUtf8(file), error);
+        ASSERT_FALSE(image.isNull()) << file << ": " << error;
+        EXPECT_EQ(costOf(file).pixels, image.byteCount()) << file;
+        EXPECT_EQ(costOf(file).samples, 0u) << file << " has no samples wider than 8 bits to count";
+    }
+}
+
+TEST(ImageCost, whatADecoderKeepsBesidesThePixelsIsCounted) {
+    TempDir dir;
+    const uint64_t pixels = 64 * 48;
+    const Raster raster = makeRaster(64, 48, 3, [](int, int x, int y) { return double((x + y) % 256); });
+    // stb has a picture of its own, of samples of 16 bits for a file of 16, and the rows of the file before
+    writePng(dir.file("t.png"), raster);
+    EXPECT_EQ(costOf(dir.file("t.png")).decoding, 4 * pixels);
+    writeRgb16Png(dir.file("t16.png"), 64, 48, std::vector<uint16_t>(64 * 48 * 3, 1000));
+    EXPECT_EQ(costOf(dir.file("t16.png")).decoding, (8 + 6 - 4) * pixels);
+    // a JPEG in one scan needs a few rows, one in several the coefficients of the whole picture: with the
+    // chroma at half the size, one and a half of two bytes for each pixel
+    Image image(64, 48);
+    image.fill(Image::rgb(10, 200, 30));
+    for (bool progressive : {false, true}) {
+        const std::vector<unsigned char> jpeg = JpegEncoder(90, false, progressive).encode(image);
+        ImageCost cost;
+        ASSERT_TRUE(ImageDecoderRegistry::standard().measure(jpeg.data(), jpeg.size(), cost));
+        EXPECT_EQ(cost.pixels, 4 * pixels);
+        EXPECT_EQ(cost.decoding, progressive ? 3 * pixels : 0u);
+    }
+    // a lossless WebP is decoded whole
+    writeWebp(dir.file("t.webp"), raster);
+    EXPECT_EQ(costOf(dir.file("t.webp")).decoding, 4 * pixels);
+}
+
+#ifdef BM3D_WITH_TIFF
+TEST(ImageCost, theStripThatCountingTheSamplesOfATiffDecodesIsCounted) {
+    TempDir dir;
+    TiffSpec spec;
+    spec.width = 64;
+    spec.height = 48;
+    const std::vector<double> samples(64 * 48, 700);
+    // one strip, compressed: the whole picture
+    writeRawTiff(dir.file("strip.tif"), spec, samples);
+    EXPECT_EQ(costOf(dir.file("strip.tif")).samples, 64u * 48 * 2);
+    EXPECT_EQ(costOf(dir.file("strip.tif")).decoding, 64u * 48 * 2);
+    EXPECT_EQ(costOf(dir.file("strip.tif")).pixels, 64u * 48 * 4);
+    spec.rowsPerStrip = 8;
+    writeRawTiff(dir.file("strips.tif"), spec, samples);
+    EXPECT_EQ(costOf(dir.file("strips.tif")).samples, 64u * 8 * 2);
+    spec.tileSide = 16;
+    writeRawTiff(dir.file("tiles.tif"), spec, samples);
+    EXPECT_EQ(costOf(dir.file("tiles.tif")).samples, 16u * 16 * 2);
+}
+#endif
+
+TEST(ImageCost, aFileWhoseHeaderCannotBeReadHasNone) {
+    TempDir dir;
+    ImageCost cost;
+    EXPECT_FALSE(measureImage(pathToUtf8(dir.file("missing.png")), cost));
+    const std::string starts[] = {"not an image", "\xff\xd8\xff\xe0 cut", "\x89PNG\r\n\x1a\n cut", "RIFF....WEBP", std::string("II*\0", 4)};
+    for (const std::string& start : starts) {
+        writeBinaryFile(dir.file("damaged"), start);
+        EXPECT_FALSE(measureImage(pathToUtf8(dir.file("damaged")), cost)) << start;
+    }
+}
+
+TEST(ImageCost, aSizeThatIsTooLargeToCountIsMoreThanAnyMemory) {
+    EXPECT_EQ(sampleBytes(100, 10, 4), 4000u);
+    EXPECT_EQ(sampleBytes(0, 10, 4), 0u);
+    const uint64_t most = sampleBytes(0x7fffffffu, 0x7fffffffu, 16);
+    EXPECT_EQ(most, uint64_t(1) << 60);
+    EXPECT_EQ(sampleBytes(~uint64_t(0), ~uint64_t(0), 4), most);
 }
 
 TEST(ImageEncoder, anImageThatIsNullIsRefused) {

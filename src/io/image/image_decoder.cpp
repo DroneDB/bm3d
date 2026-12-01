@@ -53,6 +53,11 @@ bool ImageDecoderRegistry::decode(const unsigned char *data, size_t size, const 
 	return decoder->decodeToneMapped(data, size, toneMap, image, error);
 }
 
+bool ImageDecoderRegistry::measure(const unsigned char *data, size_t size, ImageCost &cost) const {
+	const ImageDecoder *decoder = find(data, size);
+	return decoder && decoder->measure(data, size, cost);
+}
+
 bool ImageDecoderRegistry::addWideSamples(const unsigned char *data, size_t size, SampleHistogram &samples) const {
 	const ImageDecoder *decoder = find(data, size);
 	return decoder && decoder->addWideSamples(data, size, samples);
@@ -130,6 +135,13 @@ Image loadImage(const std::string &path, const ToneMap &toneMap, std::string &er
                 const ImageDecoderRegistry &registry) {
 	return loadWith(path, error, alpha, [&](const unsigned char *data, size_t size, Image &image) {
 		return registry.decode(data, size, toneMap, image, error);
+	});
+}
+
+bool measureImage(const std::string &path, ImageCost &cost, const ImageDecoderRegistry &registry) {
+	std::string ignored;
+	return readFile(path, ignored, [&](const unsigned char *data, size_t size) {
+		return registry.measure(data, size, cost);
 	});
 }
 

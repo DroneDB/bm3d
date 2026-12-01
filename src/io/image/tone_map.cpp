@@ -10,8 +10,6 @@ namespace bm3d::detail {
 
 namespace {
 
-constexpr size_t kBins = 65536;
-
 //The 16 high bits of the float, made to sort as the values do: a positive value has the sign bit
 //set and keeps the rest, a negative one has every bit flipped, so that the larger its magnitude the
 //lower its bin.

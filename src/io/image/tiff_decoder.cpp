@@ -330,6 +330,30 @@ bool readRgba(const OpenTiff &file, uint32_t width, uint32_t height, Image &imag
 	return true;
 }
 
+//The strip or tile of the image that is decoded at a time, of every plane
+uint64_t chunkBytes(TIFF *tiff) {
+	uint16_t planar = PLANARCONFIG_CONTIG, samples = 1;
+	TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar);
+	TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
+	const tmsize_t chunk = TIFFIsTiled(tiff) ? TIFFTileSize(tiff) : TIFFStripSize(tiff);
+	return sampleBytes(chunk > 0 ? uint64_t(chunk) : 0, planar == PLANARCONFIG_SEPARATE ? samples : 1, 1);
+}
+
+bool measureTiff(const unsigned char *data, size_t size, ImageCost &cost) {
+	OpenTiff file(data, size);
+	std::string error;
+	uint32_t width = 0, height = 0;
+	if(!file.get() || !imageSize(file.get(), width, height, error))
+		return false;
+	cost = ImageCost();
+	cost.pixels = sampleBytes(width, height, sizeof(uint32_t));
+	cost.decoding = chunkBytes(file.get());
+	SampleLayout layout;
+	if(sampleLayout(file.get(), width, height, layout) && layout.wide())
+		cost.samples = cost.decoding;
+	return true;
+}
+
 bool readTiff(const unsigned char *data, size_t size, const ToneMap *toneMap, Image &image, std::string &error) {
 	OpenTiff file(data, size);
 	if(!file.get()) {
@@ -370,6 +394,10 @@ bool readTiff(const unsigned char *, size_t, const ToneMap *, Image &, std::stri
 	return false;
 }
 
+bool measureTiff(const unsigned char *, size_t, ImageCost &) {
+	return false;
+}
+
 bool addTiffSamples(const unsigned char *, size_t, SampleHistogram &) {
 	return false;
 }
@@ -389,6 +417,10 @@ bool TiffDecoder::matches(const unsigned char *data, size_t size) const {
 
 bool TiffDecoder::decode(const unsigned char *data, size_t size, Image &image, std::string &error) const {
 	return readTiff(data, size, nullptr, image, error);
+}
+
+bool TiffDecoder::measure(const unsigned char *data, size_t size, ImageCost &cost) const {
+	return measureTiff(data, size, cost);
 }
 
 bool TiffDecoder::addWideSamples(const unsigned char *data, size_t size, SampleHistogram &samples) const {

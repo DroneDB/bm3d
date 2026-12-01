@@ -5,6 +5,7 @@
 #define BM3D_IMAGE_DECODER_H
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,6 +14,13 @@
 #include "tone_map.h"
 
 namespace bm3d::detail {
+
+//The memory that reading an image takes, told by its header
+struct ImageCost {
+	uint64_t pixels = 0;   //the pixels it is decoded to (an Image of its size)
+	uint64_t decoding = 0; //what the decoder keeps besides them while it decodes, at most
+	uint64_t samples = 0;  //what counting its samples wider than 8 bits takes; 0 when it has none to count
+};
 
 //Decodes one family of image formats from data in memory. The alpha channel of an image is kept
 //(255 for an image without one) and its colors as they are stored, not multiplied by the alpha (a
@@ -32,6 +40,9 @@ public:
 	//Decodes data into image. False, and the reason in error (UTF-8), when it cannot be decoded;
 	//throws std::bad_alloc when there is no memory for the pixels.
 	virtual bool decode(const unsigned char *data, size_t size, Image &image, std::string &error) const = 0;
+
+	//What reading the image takes. False when the header cannot be read (decoding it says why).
+	virtual bool measure(const unsigned char *data, size_t size, ImageCost &cost) const = 0;
 
 	//Adds the samples of data that are wider than 8 bits to samples. False, and nothing added, when
 	//the image has none or cannot be read (decoding it says why); the decoders of the formats that
@@ -56,6 +67,8 @@ public:
 	bool decode(const unsigned char *data, size_t size, Image &image, std::string &error) const;
 	//The same, with the samples wider than 8 bits mapped by toneMap
 	bool decode(const unsigned char *data, size_t size, const ToneMap &toneMap, Image &image, std::string &error) const;
+	//ImageDecoder::measure of the decoder that matches data; false when none does
+	bool measure(const unsigned char *data, size_t size, ImageCost &cost) const;
 	//ImageDecoder::addWideSamples of the decoder that matches data; false when none does
 	bool addWideSamples(const unsigned char *data, size_t size, SampleHistogram &samples) const;
 
@@ -80,6 +93,10 @@ Image loadImage(const std::string &path, std::string &error, ImageAlpha alpha = 
 Image loadImage(const std::string &path, const ToneMap &toneMap, std::string &error,
                 ImageAlpha alpha = ImageAlpha::Drop,
                 const ImageDecoderRegistry &registry = ImageDecoderRegistry::standard());
+//What reading the texture file takes (see ImageDecoder::measure). False when its header cannot be read:
+//loading it then says why.
+bool measureImage(const std::string &path, ImageCost &cost,
+                  const ImageDecoderRegistry &registry = ImageDecoderRegistry::standard());
 //Adds the samples of the texture file that are wider than 8 bits to samples (see
 //ImageDecoder::addWideSamples). False when it has none or the file cannot be read: loading it then
 //says why.

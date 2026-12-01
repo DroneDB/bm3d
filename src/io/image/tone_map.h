@@ -4,6 +4,7 @@
 #ifndef BM3D_TONE_MAP_H
 #define BM3D_TONE_MAP_H
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -23,6 +24,10 @@ namespace bm3d::detail {
 class SampleHistogram {
 public:
 	SampleHistogram();
+
+	static constexpr size_t kBins = 65536;
+	//the memory that one takes
+	static constexpr uint64_t kBytes = kBins * sizeof(uint64_t);
 
 	void add(float value);
 	//the samples of other as well

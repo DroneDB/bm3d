@@ -87,6 +87,36 @@ void cmykToPixels(const unsigned char *in, uint32_t *out, unsigned width) {
 	}
 }
 
+//Creates the decompressor and reads the header of data. Called between the setjmp of the caller and the
+//rest, as libjpeg is: it has no object with a destructor.
+void readHeader(Decompressor &decompressor, const unsigned char *data, size_t size) {
+	jpeg_create_decompress(&decompressor.info);
+	decompressor.created = true;
+	jpeg_mem_src(&decompressor.info, data, static_cast<unsigned long>(size));
+	jpeg_read_header(&decompressor.info, TRUE);
+}
+
+extern "C" void jpegSaysNothing(j_common_ptr) {}
+
+bool measureHeader(const unsigned char *data, size_t size, ImageCost &cost) {
+	Decompressor decompressor;
+	JpegErrors errors;
+	decompressor.info.err = useErrors(errors);
+	//what is wrong with the file is said when it is decoded
+	errors.output_message = jpegSaysNothing;
+	if(setjmp(errors.jump))
+		return false;
+	readHeader(decompressor, data, size);
+	jpeg_decompress_struct &info = decompressor.info;
+	cost = ImageCost();
+	cost.pixels = sampleBytes(info.image_width, info.image_height, sizeof(uint32_t));
+	//the coefficients of an image in several scans (a progressive one) are all in memory until the last
+	if(jpeg_has_multiple_scans(&info))
+		for(int c = 0; c < info.num_components; c++)
+			cost.decoding += sampleBytes(info.comp_info[c].width_in_blocks, info.comp_info[c].height_in_blocks, sizeof(JBLOCK));
+	return true;
+}
+
 //false, and the reason in error, when the data is not a JPEG that can be decoded
 bool decodeInto(const unsigned char *data, size_t size, Image &image, std::string &error) {
 	Decompressor decompressor;
@@ -96,11 +126,8 @@ bool decodeInto(const unsigned char *data, size_t size, Image &image, std::strin
 		error = errors.message;
 		return false;
 	}
-	jpeg_create_decompress(&decompressor.info);
-	decompressor.created = true;
+	readHeader(decompressor, data, size);
 	jpeg_decompress_struct &info = decompressor.info;
-	jpeg_mem_src(&info, data, static_cast<unsigned long>(size));
-	jpeg_read_header(&info, TRUE);
 	//Whatever the color space of the file, the decoder hands out opaque RGB; only 4 component
 	//(CMYK) files keep their components, which are combined below.
 	const bool fourComponents = info.num_components == 4;
@@ -181,6 +208,10 @@ bool JpegDecoder::matches(const unsigned char *data, size_t size) const {
 
 bool JpegDecoder::decode(const unsigned char *data, size_t size, Image &image, std::string &error) const {
 	return decodeInto(data, size, image, error);
+}
+
+bool JpegDecoder::measure(const unsigned char *data, size_t size, ImageCost &cost) const {
+	return measureHeader(data, size, cost);
 }
 
 std::vector<unsigned char> JpegEncoder::encode(const Image &image) const {

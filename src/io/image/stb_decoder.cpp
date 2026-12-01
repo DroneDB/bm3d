@@ -3,6 +3,8 @@
 
 #include "stb_decoder.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 //stb decodes PNG and the formats that are too small to need a library of their own (and no
@@ -96,6 +98,21 @@ bool StbDecoder::matches(const unsigned char *, size_t) const {
 
 bool StbDecoder::decode(const unsigned char *data, size_t size, Image &image, std::string &error) const {
 	return readStb(data, size, image, error);
+}
+
+bool StbDecoder::measure(const unsigned char *data, size_t size, ImageCost &cost) const {
+	int width = 0, height = 0, components = 0;
+	if(size > 0x7fffffffu || !stbi_info_from_memory(data, int(size), &width, &height, &components))
+		return false;
+	cost = ImageCost();
+	cost.pixels = sampleBytes(uint64_t(width), uint64_t(height), sizeof(uint32_t));
+	//stb makes a picture of its own of four samples, out of the rows of the file (which a PNG holds
+	//whole) and then the pixels are made out of it: what it keeps besides the pixels is the larger of the two
+	const uint64_t sample = stbi_is_16_bit_from_memory(data, int(size)) ? sizeof(stbi_us) : sizeof(stbi_uc);
+	const uint64_t picture = sampleBytes(uint64_t(width), uint64_t(height), 4 * sample);
+	const uint64_t rows = sampleBytes(uint64_t(width), uint64_t(height), uint64_t(components) * sample);
+	cost.decoding = std::max(picture, picture + rows - std::min(picture + rows, cost.pixels));
+	return true;
 }
 
 } //namespace

@@ -24,6 +24,16 @@ for more details.
 
 namespace bm3d::detail {
 
+uint64_t sampleBytes(uint64_t width, uint64_t height, uint64_t bytes) {
+	//far more than a machine has, and a few of them can be added up
+	const uint64_t tooMany = uint64_t(1) << 60;
+	if(width == 0 || height == 0 || bytes == 0)
+		return 0;
+	if(width > tooMany / height || width * height > tooMany / bytes)
+		return tooMany;
+	return width * height * bytes;
+}
+
 Image::Image(int width, int height) {
 	if(width <= 0 || height <= 0)
 		throw std::invalid_argument("an image needs a positive size");

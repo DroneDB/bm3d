@@ -52,6 +52,22 @@ bool WebpDecoder::decode(const unsigned char *data, size_t size, Image &image, s
 	return readWebp(data, size, image, error);
 }
 
+bool WebpDecoder::measure(const unsigned char *data, size_t size, ImageCost &cost) const {
+	WebPBitstreamFeatures features;
+	if(WebPGetFeatures(data, size, &features) != VP8_STATUS_OK)
+		return false;
+	cost = ImageCost();
+	const uint64_t width = uint64_t(features.width), height = uint64_t(features.height);
+	cost.pixels = sampleBytes(width, height, sizeof(uint32_t));
+	//a lossless image is decoded whole before its pixels are written, and so is the alpha of a lossy one
+	const int lossy = 1;
+	if(features.format != lossy)
+		cost.decoding = sampleBytes(width, height, sizeof(uint32_t));
+	else if(features.has_alpha)
+		cost.decoding = sampleBytes(width, height, sizeof(uint8_t));
+	return true;
+}
+
 std::vector<unsigned char> WebpEncoder::encode(const Image &image) const {
 	if(image.isNull())
 		throw Error("there is no image to encode");
