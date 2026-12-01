@@ -4,13 +4,14 @@ All notable changes to bm3d are listed here. The version is in `VERSION`.
 
 ## 1.3.0
 
-The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them, and the file of 1.2.0: the content hash is the one of 1.2.0 for the nine models it was checked on (four of them with 1, 2, 4, 16 and 30 threads, five that spill their textures to disk with 2, 8 and 30), and two builds with the same number of threads write the same bytes. Only the version in the generator of the metadata block differs from 1.2.0.
+The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them, and the file of 1.2.0: the content hash is the one of 1.2.0 for the models it was checked on (`bush`, `P2020572`, `aukerman` and `monolith2` with 1, 2, 4, 16 and 30 threads; `market-field`, `TexturedModel` and `waterbury`, which spill their textures to disk, with 2, 8 and 30; `OfficePlan`, which repeats its textures, with 8 and 30), and two builds with the same number of threads write the same bytes. Only the version in the generator of the metadata block differs from 1.2.0.
 
 Measured on a 32 thread machine that other builds shared (load 5 to 15), median of 3 runs against 1.2.0 on the same
 model, with 8 threads: `aukerman` 12.5 s to 5.6 s, `TexturedModel` (1.6 gigapixels of texture, which spills)
 117.5 s to 34.4 s, `zoo-master` (one run) 257 s to 60 s, `monolith2` 18.8 s to 6.7 s. With 2 threads: `aukerman`
 18.7 s to 15.3 s, `TexturedModel` 141 s to 103 s. With 1 thread `aukerman` is 22.9 s and 21.9 s. The peak memory
-is at most a quarter more than 1.2.0's and 64 MiB for each thread (`TexturedModel`, 8 threads: 4584 MiB to 5673 MiB).
+is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was measured (`TexturedModel`, 8 threads:
+4584 MiB to 5040 MiB, and the models made to take the most, below).
 
 - **Every phase of the build runs on the threads.** The nodes of a level are made in stages: the triangles
   of a cell are copied out of the kd-tree, split along their seams, and the texture of the node is planned
@@ -38,8 +39,26 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread (`TexturedMode
   throws.
 - **The memory is bounded.** The bytes that the work in flight holds (the canvas of a node and the tiles it
   reads, the tiles being spilled or read back, a chunk being compressed) are held to 64 MiB for each thread by
-  a budget the calling thread takes from before it starts the work, and one node is always admitted; the
-  textures being decoded are held to that and an eighth of the tile cache.
+  a budget the calling thread takes from before it starts the work, and one piece of work is always admitted.
+  A node asks for the tiles it reads in parts of as much as a thread may hold, each drawn and let go of before
+  the memory of the next is taken, so that a node of small charts all over the textures does not keep them
+  all: a model of 32 JPEG textures of 8192 pixels whose nodes read every tile takes 5.7 GB with 8
+  threads (4.4 GB with 1.2.0). The textures that are decoded at the same time are held to an eighth more than
+  decoding one at a time takes (the cache and a texture) and that limit, by the size that the header of each
+  file says and what its decoder keeps besides (the coefficients of a progressive JPEG, the second picture
+  that stb makes, the mask of a cutout): 16 JPEG textures of 16384 pixels and one colour, 4 MB each, take
+  7.8 GB with 30 threads (5.2 GB with 1.2.0). The samples of TIFF textures are counted within the same limit,
+  the strip that is decoded included. With glibc the program has the blocks of 4 MB and more mapped on their
+  own: the tiles, which any thread makes and any other lets go of, left holes in the arenas of the threads.
+- **A tile that cannot be written ends the build.** The tiles that are spilled are encoded on the threads and
+  written in the order they were spilled in, each after the one before: when the disk is full the tiles
+  that are not written, and the error, are the same whatever the number of threads. The first failure ends
+  the build at the end of the reading of the textures or of the level, or earlier at the first node that
+  reads such a tile back.
+- **What a failed build leaves.** The executor lets go of the tasks it drops with what they captured, the ones
+  that wait for others included, and memory that runs out in it is an exception of the call that asked
+  for it: the threads ask for none when they end a task, and an executor that cannot be made joins the
+  threads it has started.
 - **Warnings and failures are the first node's.** The warnings a node gives are told to the logger on the
   thread that called `build()`, in the order of the nodes, whatever the number of threads. When nodes fail
   the failure is that of the first node in the order of the nodes, whatever the stage they failed in and
@@ -61,8 +80,9 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread (`TexturedMode
   tests under ThreadSanitizer. Tests: the executor and its budget, the order of the warnings and of the
   failures of the nodes with a fault in a stage of two nodes, spilled tiles and a cache that holds less than a
   tile on 1 to 16 threads, models that spill and chunks that are not mapped when they are saved, the
-  simplification of several meshes at once, the lines of `BM3D_PROFILE`, and the source of the build has no
-  other thread.
+  simplification of several meshes at once, the lines of `BM3D_PROFILE`, the source of the build has no
+  other thread, and, with an operator new that counts and fails, what reading the textures and drawing a node
+  allocate and memory that runs out in the executor.
 
 ## 1.2.0
 
