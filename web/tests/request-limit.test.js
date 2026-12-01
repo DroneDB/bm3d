@@ -6,9 +6,11 @@
 // (two requests for a node), and the rules of the slots it is made of.
 
 import { describe, expect, it } from 'vitest';
+import { PerspectiveCamera } from 'three';
 
 import { MAX_OPEN_REQUESTS, RequestSlots, SlotClaim } from '../src/context.js';
 import { Bm3dError, ErrorCode } from '../src/format.js';
+import { Instance } from '../src/instance.js';
 import { ABSENT, READY } from '../src/mesh.js';
 import { fakeWebp } from './support/models.js';
 import { setupMesh, stubDecoder, useMeshSetup } from './support/mesh-setup.js';
@@ -65,6 +67,35 @@ describe('the range requests for nodes that are open at the same time', () => {
 		expect(loaded.server.requests.filter((r) => r.range).length).toBe(62);
 		expect(loaded.errors).toEqual([]);
 		expect(loaded.context.slots.used).toBe(0);
+	});
+
+	it('are as many as the limit, and never more, when the frames of a view ask for the nodes, in either layout', async () => {
+		for (const layout of [LAYOUT.INTERLEAVED, LAYOUT.SEPARATE]) {
+			const loaded = await setupMesh({ bytes: wideModel(30, layout), serverOptions: { delay: 15 } });
+			const { context, mesh, gl, server } = loaded;
+			context.meshes.push(mesh); // a view of the same file on the same context shares it
+			const instance = new Instance(gl);
+			instance.open(mesh.url);
+			await mesh.ready;
+			const camera = new PerspectiveCamera(45, 1, 0.1, 100);
+			camera.position.set(0, 0, 4);
+			camera.updateMatrixWorld();
+			let reached = 0;
+			for (let guard = 0; mesh.status.indexOf(ABSENT) !== mesh.sink || context.pending > 0; guard++) {
+				expect(guard).toBeLessThan(2000);
+				instance.updateView([0, 0, 800, 800], camera.projectionMatrix.elements, camera.matrixWorldInverse.elements);
+				context.frame++;
+				instance.traversal();
+				context.updateCache();
+				expect(context.slots.used).toBeLessThanOrEqual(6);
+				if (context.slots.used === 6) reached++;
+				await sleep(2);
+			}
+			expect(server.traffic.maxOpen, layout).toBe(6);
+			expect(reached, layout).toBeGreaterThan(10); // and not for one moment only
+			expect(server.requests.filter((r) => r.range).length).toBe(layout === LAYOUT.INTERLEAVED ? 31 : 62);
+			expect(loaded.errors).toEqual([]);
+		}
 	});
 
 	it('follow the limit of the context, and a node of two requests still loads when the limit is odd', async () => {

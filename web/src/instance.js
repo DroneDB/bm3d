@@ -14,7 +14,7 @@ import { matInv, matMul } from './math.js';
 import { PriorityQueue } from './priority-queue.js';
 import { ABSENT, Bm3dMesh, READY } from './mesh.js';
 
-const MAX_BLOCKED = 3;
+const MAX_BLOCKED = 3; // nodes that cannot be drawn after which no more are selected
 const DRAW_BUDGET = 5 * (1 << 20); // vertices (about) drawn in a frame
 const FRAME_INTERVAL = 16; // ms between the updates of a fade where there is no requestAnimationFrame
 
@@ -186,12 +186,13 @@ export class Instance {
 					break;
 				}
 			}
-			if (allOk && !t.visitQueue.size && !t.nblocked) return;
+			if (allOk && !t.nblocked) return;
 		}
 
 		t.selected = new Uint8Array(n);
 		t.visited = new Uint8Array(n);
 		t.blocked = new Uint8Array(n);
+		t.stranded = new Uint8Array(n);
 
 		t.visitQueue = new PriorityQueue(n);
 		for (let i = 0; i < mesh.rootCount; i++) t.insertNode(i);
@@ -199,22 +200,56 @@ export class Instance {
 		t.currentError = t.context.currentError;
 		t.drawSize = 0;
 		t.nblocked = 0;
+		t.listed = 0;
 
-		let requested = 0;
+		let wantedSize = 0; // what the nodes that are wanted and not here would add to drawSize
 		while (t.visitQueue.size && t.nblocked < MAX_BLOCKED) {
 			const error = t.visitQueue.error[0];
 			const node = t.visitQueue.pop();
-			if (requested < t.context.limits.nodesPerUpdate && mesh.status[node] === ABSENT && mesh.isAvailable(node)) {
-				t.context.candidates.push({ id: node, instance: t, mesh, frame: t.context.frame, error });
-				requested++;
-			}
+			t.listNode(node, error);
 			const selected = t.expandNode(node, error);
 			const blocked = t.blocked[node] || !selected;
 
 			if (blocked) t.nblocked++;
 			else t.selected[node] = 1;
+			if (mesh.status[node] !== READY && !t.stranded[node]) wantedSize += t.sizeInDrawing(node);
 			t.insertChildren(node, blocked);
 		}
+		t.listBeyond(wantedSize);
+	}
+
+	/**
+	 * The selection stops at a few nodes that cannot be drawn. What can be loaded meanwhile is not limited by it: from
+	 * there the nodes are only listed, in the same order, the largest error first (so a node comes after its
+	 * parents), until there are enough candidates for one update of the cache. It stops also when the nodes that are
+	 * drawn and those that are wanted fill the drawing (`wantedSize` is what the latter add to it so far): the rest
+	 * could not be drawn. Nothing of the selection changes: not `selected`, nor `drawSize`, nor `nblocked`.
+	 */
+	listBeyond(wantedSize) {
+		const t = this;
+		const limit = t.context.limits.nodesPerUpdate;
+		while (t.visitQueue.size && t.listed < limit && t.drawSize + wantedSize <= t.drawBudget) {
+			const error = t.visitQueue.error[0];
+			const node = t.visitQueue.pop();
+			t.listNode(node, error);
+			if (!t.stranded[node]) wantedSize += t.sizeInDrawing(node);
+			t.insertChildren(node, true);
+		}
+	}
+
+	/** Makes `node` a candidate for loading if it is wanted, absent and can be loaded, and there are not enough of them. */
+	listNode(node, error) {
+		const t = this;
+		const { mesh } = t;
+		if (mesh.status[node] !== ABSENT || t.stranded[node]) return;
+		if (!mesh.isAvailable(node)) {
+			// Nothing below a node that cannot be loaded can be drawn
+			t.stranded[node] = 1;
+			return;
+		}
+		if (t.listed >= t.context.limits.nodesPerUpdate) return;
+		t.context.candidates.push({ id: node, instance: t, mesh, frame: t.context.frame, error });
+		t.listed++;
 	}
 
 	insertNode(node) {
@@ -239,6 +274,7 @@ export class Instance {
 			const child = patches[i * 3];
 			if (child === sink) return;
 			if (block) t.blocked[child] = 1;
+			if (t.stranded[node]) t.stranded[child] = 1;
 			if (!t.visited[child]) t.insertNode(child);
 		}
 	}
@@ -249,11 +285,16 @@ export class Instance {
 		if (t.drawSize > t.drawBudget) return false;
 		if (t.mesh.status[node] !== READY) return false;
 
-		const sp = t.mesh.spheres;
+		t.drawSize += t.sizeInDrawing(node);
+		return true;
+	}
+
+	/** What `node` adds to the vertices that are drawn, when it is selected. */
+	sizeInDrawing(node) {
+		const sp = this.mesh.spheres;
 		const off = node * 5;
 		// The expanded radius; half of the new faces are added (and the vertices are used, so twice the faces)
-		if (t.isVisible(sp[off], sp[off + 1], sp[off + 2], sp[off + 3])) t.drawSize += t.mesh.vertexCounts[node] * 0.8;
-		return true;
+		return this.isVisible(sp[off], sp[off + 1], sp[off + 2], sp[off + 3]) ? this.mesh.vertexCounts[node] * 0.8 : 0;
 	}
 
 	/** The error of node `n` in pixels, as seen from the viewpoint; `tight` for the radius of its own geometry. */

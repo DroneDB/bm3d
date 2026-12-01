@@ -10,6 +10,7 @@ import { bayerIndex, bayerThreshold, FadeValues, parentTable } from '../src/fade
 import { Instance } from '../src/instance.js';
 import { READY } from '../src/mesh.js';
 import { fakeGl } from './support/fake-gl.js';
+import { randomHierarchy, randomNumbers } from './support/hierarchy.js';
 import { model } from './support/models.js';
 import { startServer } from './support/server.js';
 
@@ -202,51 +203,17 @@ describe('the pixels each node draws', () => {
 	/** Whether the patch of `node` towards `child` (selected or not) draws at a pixel of threshold `threshold`. */
 	const draws = (values, selected, node, child, threshold) => threshold < values[node] && (!selected[child] || threshold >= values[child]);
 
-	/** A deterministic pseudo-random generator, so that a failure can be reproduced. */
-	const random = (seed) => () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
-
-	/**
-	 * A hierarchy of levels, each node with one or two parents of the level above, as the DAG of a model is,
-	 * with the selected nodes a cut closed upward, drawn at random times of a fade in progress.
-	 */
+	/** A hierarchy with the selected nodes a cut closed upward: a node is selected only if all its parents are. */
 	function randomCase(next) {
-		const levels = [[0]];
-		const parents = [[]];
-		let count = 1;
-		for (let level = 1; level < 5; level++) {
-			const here = [];
-			const width = 2 + Math.floor(next() * 4);
-			for (let i = 0; i < width; i++) {
-				const above = levels[level - 1];
-				const chosen = new Set([above[Math.floor(next() * above.length)]]);
-				if (next() < 0.5) chosen.add(above[Math.floor(next() * above.length)]);
-				parents[count] = [...chosen];
-				here.push(count++);
-			}
-			levels.push(here);
-		}
-		// the patch table, from the parents
-		const children = Array.from({ length: count }, () => []);
-		parents.forEach((list, child) => list.forEach((parent) => children[parent].push(child)));
-		const firstPatch = [0];
-		const patches = [];
-		children.forEach((list) => {
-			if (list.length === 0) patches.push(count, 1, 0); // the sink
-			list.forEach((child) => patches.push(child, 1, 0));
-			firstPatch.push(patches.length / 3);
-		});
-		const sink = count;
-		firstPatch.push(patches.length / 3);
-		const table = { nodeCount: count + 1, sink, rootCount: 1, firstPatch: Uint32Array.from(firstPatch), patches: Uint32Array.from(patches) };
-		// a selection closed upward: a node is selected only if all its parents are
-		const selected = new Uint8Array(count + 1);
+		const { table, parents, children } = randomHierarchy(next);
+		const selected = new Uint8Array(table.nodeCount);
 		selected[0] = 1;
-		for (let n = 1; n < count; n++) selected[n] = parents[n].every((p) => selected[p]) && next() < 0.7 ? 1 : 0;
+		for (let n = 1; n < table.sink; n++) selected[n] = parents[n].every((p) => selected[p]) && next() < 0.7 ? 1 : 0;
 		return { table, selected, children };
 	}
 
 	it('are exactly the pixels of the surface, each by one node, whatever the levels and the parents', () => {
-		const next = random(7);
+		const next = randomNumbers(7);
 		for (let trial = 0; trial < 200; trial++) {
 			const { table, selected, children } = randomCase(next);
 			const mesh = fadeMesh(table);
