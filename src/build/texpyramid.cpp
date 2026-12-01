@@ -225,19 +225,18 @@ void TexAtlas::addTextures(std::vector<Image>& textures) {
 }
 
 bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::WorkProgress *progress) {
-	//the size of each file, which is the work of reading it; a file that cannot be measured is left
-	//for the reading to refuse
+	//the size of each file, which is the work of reading it and tells how much memory its decoding takes; a
+	//file that cannot be measured is left for the reading to refuse
 	std::vector<uint64_t> bytes(textures.size(), 0);
-	if(progress) {
-		uint64_t total = 0;
-		for(size_t i = 0; i < textures.size(); i++) {
-			std::error_code error;
-			const uint64_t size = std::filesystem::file_size(bm3d::detail::nativePath(textures[i].filename), error);
-			bytes[i] = error ? 0 : size;
-			total += bytes[i];
-		}
-		progress->expect(2 * total);
+	uint64_t total = 0;
+	for(size_t i = 0; i < textures.size(); i++) {
+		std::error_code error;
+		const uint64_t size = std::filesystem::file_size(bm3d::detail::nativePath(textures[i].filename), error);
+		bytes[i] = error ? 0 : size;
+		total += bytes[i];
 	}
+	if(progress)
+		progress->expect(2 * total);
 	size_t told = 0;
 	const auto read = [&]() {
 		if(progress)
@@ -271,9 +270,17 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::Wor
 	const ToneMap toneMap = ToneMap::stretch(samples);
 
 	//The textures are decoded on the threads and given to the pyramid in the order of the files, which
-	//is the order that decides what the cache spills. The decoded textures that wait for their turn
-	//are held to what the build may keep in flight; how much one takes is not known until it is
-	//decoded, so it is estimated from the file and from the largest one decoded so far.
+	//is the order that decides what the cache spills. The textures that are being decoded or wait for
+	//their turn are held to what the build may keep in flight, and an eighth of the cache besides (a
+	//texture that is decoded adds its tiles to the cache, which its pixels then leave), and to half the cache
+	//at most (a thread of many does not make the decoding take the memory of the whole build); how much one takes is
+	//not known until it is decoded, so it is estimated from its file (an image takes at least
+	//four times its file), from the largest one decoded so far, and from the least a texture takes.
+	//the least a texture is taken to need before one has been decoded (a square of 4096 pixels)
+	const uint64_t kLeastTextureBytes = uint64_t(64) << 20;
+	const uint64_t inFlight = std::min(memory().limit() > std::numeric_limits<uint64_t>::max() - cache_max / 8
+	                                       ? std::numeric_limits<uint64_t>::max() : memory().limit() + cache_max / 8,
+	                                   cache_max / 2);
 	pyramids.resize(textures.size());
 	std::vector<uint64_t> estimates(textures.size(), 0);
 	uint64_t waiting = 0;
@@ -293,8 +300,8 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::Wor
 		read();
 	});
 	for(size_t i = 0; i < textures.size(); i++) {
-		const uint64_t estimate = std::max(bytes[i] * 8, largest);
-		while(decoded.pending() > 0 && waiting + estimate > memory().limit())
+		const uint64_t estimate = std::max(std::max(bytes[i] * 4, largest), kLeastTextureBytes);
+		while(decoded.pending() > 0 && waiting + estimate > inFlight)
 			decoded.commitOne();
 		estimates[i] = estimate;
 		waiting += estimate;

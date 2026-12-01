@@ -125,9 +125,10 @@ public:
 	OrderedExecutor(const OrderedExecutor &) = delete;
 	OrderedExecutor &operator=(const OrderedExecutor &) = delete;
 
-	//The threads the executor keeps busy, the calling one included
-	int threads() const { return threads_; }
-	//The threads it started (threads - 1)
+	//The threads the executor keeps busy, the calling one included: the number asked for, or fewer when the
+	//system would not start them all
+	int threads() const { return int(workers_.size()) + 1; }
+	//The threads it started
 	int workerCount() const { return int(workers_.size()); }
 	//The tasks submitted so far, which is the sequence number of the next
 	uint64_t submitted() const { return nextSequence_.load(); }
@@ -170,7 +171,6 @@ private:
 	//with the lock held
 	StatePtr takeReady();
 
-	int threads_;
 	std::mutex mutex_;
 	std::condition_variable changed_;
 	std::map<uint64_t, StatePtr> ready_; //by sequence

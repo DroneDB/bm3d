@@ -4,12 +4,20 @@
 #include "ordered_executor.h"
 
 #include <algorithm>
+#include <system_error>
 
 namespace bm3d::detail {
 
-OrderedExecutor::OrderedExecutor(int threads): threads_(std::max(1, threads)) {
-	for(int i = 1; i < threads_; i++)
-		workers_.emplace_back([this] { workerLoop(); });
+OrderedExecutor::OrderedExecutor(int threads) {
+	for(int i = 1; i < std::max(1, threads); i++) {
+		try {
+			workers_.emplace_back([this] { workerLoop(); });
+		} catch(const std::system_error &) {
+			//the system has no more threads to give (a thread count in the thousands): the build goes on
+			//with the ones it has, which is slower and not wrong
+			break;
+		}
+	}
 }
 
 OrderedExecutor::~OrderedExecutor() {

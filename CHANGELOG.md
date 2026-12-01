@@ -2,6 +2,60 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
+## 1.3.0
+
+The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them: the content hash of every model is the one of 1.2.0 with 1, 2, 4, 16 and 30 threads, and the files of builds with the same number of threads are the same byte for byte. The files do not change (the generator in the metadata block names the version). @@NUMBERS@@
+
+- **Every phase of the build runs on the threads.** The nodes of a level are made in stages: the triangles
+  of a cell are copied out of the kd-tree, split along their seams, and the texture of the node is planned
+  (the charts, how they are cut and packed, what they read of the pyramid) on a thread; the texture is drawn,
+  the node serialized, simplified and its texture encoded as WebP on a thread; and the node is put in the
+  graph on the thread that called `build()`. The levels of the texture pyramid are made smaller on the
+  threads, the tiles that do not fit in memory are encoded and decoded on them, the texture files are decoded
+  on them, and the nodes are compressed with corto on them when the file is saved. With one thread the
+  program starts no other thread and does what it did, in the same order; with two, the thread that builds
+  works as well as the other, instead of waiting for it.
+- **The same file whatever the number of threads.** Whatever changes the state the next work reads is done by
+  the thread that called `build()`, in the order of the build with one thread: which tile of the pyramid the
+  cache keeps and which it spills (the cache is asked for the tiles of a node in the order of the nodes, and
+  for each tile in the order the node reads them), the order of the textures in the store, the graph, the
+  triangles that go to the next level. The threads only compute values from what nothing changes meanwhile.
+  A tile that was spilled is read back from the bytes that were written (a JPEG of an opaque tile) and never
+  from the pixels the tile had, which a node that read it earlier still holds, so that the pixels a node reads
+  do not depend on which thread ended first. One executor (`src/common/ordered_executor`) replaces the pool
+  that encoded the textures and is the only place the code that builds a model starts a thread (a test reads
+  the sources for it): its tasks run in the order they were submitted once the tasks they wait for are done,
+  a task waits for none while it holds a thread, the thread that calls helps when it waits, and the results
+  are taken in the order the caller asks. The executor, with its threads, is gone when `build()` returns or
+  throws.
+- **The memory is bounded.** The bytes that the work in flight holds (the canvas of a node and the tiles it
+  reads, the tiles being spilled or read back, a texture being decoded, a chunk being compressed) are held
+  to 64 MiB for each thread by a budget the calling thread takes from before it starts the work, and one
+  node is always admitted. @@MEMORY@@
+- **Warnings and failures are the first node's.** The warnings a node gives are told to the logger on the
+  thread that called `build()`, in the order of the nodes, whatever the number of threads. When nodes fail
+  the failure is that of the first node in the order of the nodes, whatever the stage they failed in and
+  whichever got there first: the nodes before it are put in the graph first (one of them may fail in a later
+  stage), the warnings up to it are told, and the work after it is dropped. The first texture that cannot be
+  decoded, in the order of the materials, is the one the message names.
+- **`BM3D_PROFILE=1`.** The build ends with a line for each phase in the warnings (`profile reading-mesh: 0.187 s`):
+  the wall time of the reading of the mesh and of the textures, of the kd-trees, of the levels and of the
+  saving, and the time the threads spent in each stage of a node, added up (`of thread time`). Without the
+  variable, or with another value, nothing is added. @@PROFILE@@
+- **VCGLib patch 0013.** The simplification and the packer kept their working data in function-local
+  statics (the vertices a collapse locked, the temporary quadrics and the parameters of the textured collapse,
+  the marks of the heap, the counters of failures, the statistics of the packer), and the flags of the
+  vertices, faces, edges and tetrahedra handed out their user bits from a static counter: two simplifications
+  at once wrote to the same vector, and the counter, given back in another order than it takes, left the flags
+  of a mesh wrong (a different file in some builds with 16 threads). They are `thread_local`, each starting as
+  the static did (`scripts/sync-vcg.py --check` passes; `PROVENANCE.md` lists it).
+- **A thread sanitizer job in `sanitizers.yml`** runs the unit, integration, robustness and determinism
+  tests under ThreadSanitizer. Tests: the executor and its budget, the order of the warnings and of the
+  failures of the nodes with a fault in a stage of two nodes, spilled tiles and a cache that holds less than a
+  tile on 1 to 16 threads, models that spill and chunks that are not mapped when they are saved, the
+  simplification of several meshes at once, the lines of `BM3D_PROFILE`, and the source of the build has no
+  other thread.
+
 ## 1.2.0
 
 Models with projected coordinates are built, models that repeat a texture are built in a size and a time in proportion to their input, the command line and the library report how far a build has got, and `build()` returns what it found out about the input. The exit code of one refusal changes from 1 to 2 and `build()` no longer returns `void` (below). The files of models near 0 that repeat no texture are the same, metadata included (but for the version in the generator).
