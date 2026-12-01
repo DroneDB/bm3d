@@ -38,7 +38,7 @@ const model = new Bm3dObject(
     camera.position.set(center.x, center.y - 2 * radius, center.z + radius);
     camera.lookAt(center);
   },
-  () => render(),                  // a node arrived: draw again
+  () => render(),                  // something changed (a node arrived): draw again
   renderer,
   undefined,                       // a material of your own, or undefined for the automatic one
   { decoderPath: '/assets/bm3d/', cache: true },
@@ -108,8 +108,9 @@ texture follows its payload in the file, as in the files bm3d 1.4.0 and later wr
 the padding and the texture at once. In a file written by an older bm3d (all the payloads, then all the textures)
 it is two, one for the geometry and one for the texture, as before; a texture that several nodes use is read once.
 A node that needs two requests starts when two are free, and a request that is made again after a failure takes
-a place like the others. The requests of a node that is dropped before it arrives are stopped. The request for the
-header, the index and the metadata of a file are not counted.
+a place like the others. The requests of a node that is dropped before it arrives are stopped; they count until
+they are over. A view whose nodes waited for a place gets `onUpdate` when there is one, to draw again and ask for
+them. The request for the header, the index and the metadata of a file are not counted.
 
 With `cache: true` the cache keeps each payload and each texture under its own key, whichever way they were read: a
 model that an older viewer stored is served from the cache without a request for a node, and so is a model that
@@ -121,18 +122,27 @@ With `fade` above 0 a node that has been loaded does not replace the patches of 
 `fade` milliseconds, in a pattern of pixels (the 8 x 8 Bayer matrix, repeated over the screen), while the patches of its
 parents keep the other pixels. There is no blending, so no sorting and no change of the depth buffer, and a surface
 has no hole while it changes (a node that appears while its parent is still appearing waits for it). A node
-that stops being selected, or is dropped, goes at once, and one that comes back appears again.
+that stops being selected, or is dropped, goes at once, and one that comes back appears again. The nodes that are
+drawn when `model.fade` is turned on stay as they are; those that are drawn later appear.
+
+Each camera that draws the model (a split view, an inset, the eyes of a headset) has a fade of its own. A new camera
+starts from what the last one drew.
 
 The fade applies to the material the viewer makes, and to every material of three.js that you give it or set
 on the object later (`MeshBasicMaterial`, `MeshStandardMaterial` and the others): the viewer adds a few lines to its
 fragment shader with `onBeforeCompile`, after your own `onBeforeCompile`, and adds a mark to the key that
 tells three.js which programs are the same (`customProgramCacheKey`, yours is kept), so the material is compiled
-once more the first time the object draws with a `fade` above 0. A `ShaderMaterial` or `RawShaderMaterial` is not
-changed: it draws as with a `fade` of 0. Once a fade is over every material draws exactly as it does with a `fade` of 0.
+once more the first time the object draws with a `fade` above 0. You can replace or chain either function later, or copy
+them to another material: the code is added once. The same goes for the `overrideMaterial` of a scene (a pass that
+draws depths or normals). A `ShaderMaterial` or `RawShaderMaterial` is not changed: it draws as with a `fade` of 0, so
+a pass with one shows the new nodes whole while the others still show a part of them. Once a fade is over every
+material draws exactly as it does with a `fade` of 0.
 
 While a fade is going on `onUpdate` is called for each frame (before the next one: draw again in it, and the fade
-goes on), and `model.fading` is `true`. Nothing is called when it is over, or after `dispose()`. An application that draws
-on every animation frame does not need it.
+goes on), and `model.fading` is `true`: the last frame of a camera showed a fade that was not over, in one of its passes
+at least. Nothing is called when it is over, or after `dispose()`. A camera that stops drawing the model in the
+middle of a fade counts for one second more than the fade. An application that draws on every animation frame does not
+need it.
 
 ### Metadata
 

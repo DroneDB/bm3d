@@ -10,12 +10,20 @@ import { expect, test } from '@playwright/test';
 
 import { startServer } from '../support/server.js';
 import { bayerIndex } from '../../src/fade.js';
+import { openBm3d } from '../../src/format.js';
+import { bufferSource } from '../../src/source.js';
+import { relayout, textureBytes } from '../support/relayout.js';
+import { LAYOUT } from '../support/writer.js';
 import { FADE_PAGE } from './fade-page.js';
 import { siteFiles } from './site.js';
 
 let server;
 test.beforeAll(async () => {
 	const files = { '/': { data: FADE_PAGE, type: 'text/html' }, ...siteFiles() };
+	// The terrain (a model of several nodes) with the texture of the cutout on every node
+	const cutout = files['/models/cutout.bm3d'].data;
+	const holes = textureBytes(cutout, await openBm3d(bufferSource(cutout)), 0);
+	files['/models/cutout-terrain.bm3d'] = { data: await relayout(files['/models/terrain.bm3d'].data, LAYOUT.INTERLEAVED, () => holes) };
 	server = await startServer((path) => files[path] || null);
 });
 test.afterAll(() => server.close());
@@ -71,6 +79,18 @@ const frame = (page, name, now, target) =>
 
 const holes = (page, name) => page.evaluate((name) => window.__fade.holes(name, 'before', 'full'), name);
 const differing = (page, a, b) => page.evaluate(({ a, b }) => window.__fade.differing(a, b), { a, b });
+
+/** Draws a frame of `view` at `now`, with the material `override` for the scene, and keeps it as the shot `name`. */
+const frameOf = (page, name, now, view, override) =>
+	page.evaluate(({ name, now, view, override }) => {
+		window.__fade.frame(now, view, override);
+		window.__fade.shot(name);
+		return window.__fade.fading();
+	}, { name, now, view, override });
+
+/** The pixels of the shot `name` that are not those of the shots `over` and `under` in the pattern of `value`. */
+const pattern = (page, name, over, under, value) =>
+	page.evaluate(({ name, over, under, value, matrix }) => window.__fade.pattern(name, over, under, value, matrix), { name, over, under, value, matrix: MATRIX });
 
 const MATERIALS = ['auto', 'standard', 'custom', 'transparent', 'hub'];
 
@@ -140,8 +160,7 @@ test('draws a node at the pixels whose threshold in the 8 x 8 Bayer matrix is be
 	await page.evaluate(() => { window.__fade.targetError(1e9); window.__fade.frame(1000); window.__fade.targetError(40); });
 	for (const [now, value] of [[1000, 0], [1075, 0.25], [1150, 0.5], [1225, 0.75], [1300, 1]]) {
 		await frame(page, 'step', now);
-		const wrong = await page.evaluate(({ value, matrix }) => window.__fade.pattern('step', 'over', 'before', value, matrix), { value, matrix: MATRIX });
-		expect(wrong, `value ${value}`).toBe(0);
+		expect(await pattern(page, 'step', 'over', 'before', value), `value ${value}`).toBe(0);
 	}
 	expect(errors).toEqual([]);
 });
@@ -157,6 +176,7 @@ test('gives the screenshots of a viewer without a fade after the fade, for each 
 			await page.evaluate(() => window.__fade.setFade(0));
 			await frame(page, 'plain', 0, target);
 			await page.evaluate(() => window.__fade.setFade(300));
+			await frame(page, 'coarse', 0, LEVELS[0]); // (the nodes that are drawn when the fade is turned on do not fade)
 			await frame(page, 'start', 0, target);
 			await frame(page, 'middle', 150);
 			if (shader) {
@@ -184,6 +204,7 @@ test('does not dither another mesh that is drawn with the material of the model,
 		await page.evaluate(() => window.__fade.setFade(0));
 		await frame(page, 'plain', 0, LEVELS[1]);
 		await page.evaluate(() => window.__fade.setFade(300));
+		await frame(page, 'coarse', 0, LEVELS[0]);
 		await frame(page, 'start', 0, LEVELS[1]);
 		const { fading } = await frame(page, 'middle', 150);
 		expect(fading).toBe(true);
@@ -246,6 +267,192 @@ test('draws a cutout and a model of one node as without a fade', async ({ page }
 		page = await page.context().newPage();
 	}
 });
+
+test('keeps the nodes that are drawn when the fade is turned on, and fades in those that are drawn later', async ({ page }) => {
+	const errors = await open(page, 'terrain');
+	await prepare(page);
+	await page.evaluate(() => window.__fade.setFade(0));
+	await frame(page, 'plain', 0, LEVELS[2]);
+	await page.evaluate(() => window.__fade.setFade(300));
+	for (const now of [10, 160]) {
+		expect((await frame(page, 'on', now)).fading).toBe(false);
+		expect(await differing(page, 'on', 'plain')).toBe(0);
+	}
+	expect((await frame(page, 'start', 200, LEVELS.at(-1))).fading).toBe(true);
+	expect(await differing(page, 'start', 'plain')).toBe(0); // at 0 nothing of the finer nodes shows
+	await frame(page, 'middle', 350);
+	expect(await differing(page, 'middle', 'plain')).toBeGreaterThan(0);
+	expect(await differing(page, 'middle', 'full')).toBeGreaterThan(0);
+	expect((await frame(page, 'end', 500)).fading).toBe(false);
+	expect(await differing(page, 'end', 'full')).toBe(0);
+	expect(errors).toEqual([]);
+});
+
+for (const [name, views] of [['two cameras, one after the other in each frame', ['main', 'inset']], ['an array of cameras', ['split']], ['an array of cameras and a camera', ['split', 'main']]]) {
+	test(`fades in each view and ends, for an object drawn by ${name}`, async ({ page }) => {
+		const errors = await open(page, 'terrain');
+		const selections = await page.evaluate(async ({ views, levels }) => {
+			const f = window.__fade;
+			f.look(0.8, 'main');
+			f.look(1.1, 'inset');
+			f.look(8, 'split');
+			f.targetError(levels.at(-1));
+			await f.settle(0, views);
+			const instance = f.object.geometry.instance;
+			const render = instance.render;
+			const seen = []; // what each camera selects
+			instance.render = (camera) => { render.call(instance, camera); seen.push(f.selected().join('')); };
+			for (const view of views) { f.frame(0, view); f.shot(`${view} full`); }
+			delete instance.render;
+			f.targetError(levels[0]);
+			f.setFade(300);
+			for (const view of views) { f.frame(0, view); f.shot(`${view} before`); }
+			f.targetError(levels.at(-1));
+			return seen;
+		}, { views, levels: LEVELS });
+		expect(new Set(selections).size, selections.join(' ')).toBe(selections.length); // each other nodes
+		for (const now of [0, 100, 200, 299]) {
+			for (const view of views) {
+				expect(await frameOf(page, 'now', now, view), `${view} at ${now}`).toBe(true);
+				expect(await page.evaluate((view) => window.__fade.holes('now', `${view} before`, `${view} full`), view), `${view} at ${now}`).toBe(0);
+				if (now === 100) expect(await differing(page, 'now', `${view} before`), view).toBeGreaterThan(0);
+				if (now === 100) expect(await differing(page, 'now', `${view} full`), view).toBeGreaterThan(0);
+			}
+		}
+		for (const now of [300, 316]) {
+			let fading;
+			for (const view of views) {
+				fading = await frameOf(page, 'end', now, view);
+				expect(await differing(page, 'end', `${view} full`), `${view} at ${now}`).toBe(0);
+			}
+			expect(fading).toBe(false);
+		}
+		expect(await page.evaluate(() => window.__fade.glError())).toBe(0);
+		expect(errors).toEqual([]);
+	});
+}
+
+test('dithers the passes that draw the scene with one material, and the fade goes on after one that cannot', async ({ page }) => {
+	const errors = await open(page, 'terrain');
+	await prepare(page);
+	for (const override of ['normal', 'depth']) {
+		await page.evaluate(() => window.__fade.setFade(0));
+		await frame(page, 'plain', 0, LEVELS[0]);
+		await frameOf(page, 'under', 0, 'main', override);
+		await frame(page, 'plain', 0, LEVELS[1]);
+		await frameOf(page, 'over', 0, 'main', override);
+		expect(await differing(page, 'over', 'under'), override).toBeGreaterThan(1000);
+		await page.evaluate(() => window.__fade.setFade(300));
+		await frame(page, 'coarse', 0, LEVELS[0]);
+		for (const [now, value] of [[0, 0], [75, 0.25], [225, 0.75], [300, 1]]) {
+			await frame(page, 'colour', now, LEVELS[1]);
+			expect(await frameOf(page, 'pass', now, 'main', override)).toBe(value < 1);
+			expect(await pattern(page, 'pass', 'over', 'under', value), `${override} at ${value}`).toBe(0);
+		}
+	}
+	await frame(page, 'coarse', 400, LEVELS[0]);
+	await frame(page, 'colour', 400, LEVELS[1]);
+	await frameOf(page, 'plain', 400, 'main', 'shader');
+	for (const now of [500, 600]) {
+		await frame(page, 'colour', now);
+		expect(await frameOf(page, 'pass', now, 'main', 'shader')).toBe(true); // a ShaderMaterial as the last pass
+		expect(await differing(page, 'pass', 'plain')).toBe(0); // draws as with a fade of 0
+	}
+	await frame(page, 'colour', 700);
+	expect(await frameOf(page, 'pass', 700, 'main', 'shader')).toBe(false);
+	expect(await page.evaluate(() => window.__fade.glError())).toBe(0);
+	expect(errors).toEqual([]);
+});
+
+test('fades a model of several nodes whose textures cut texels out, with the alpha test', async ({ page }) => {
+	for (const material of ['auto', 'standard']) {
+		const errors = await open(page, 'cutout-terrain', { material });
+		// a material of the caller sets its own alpha test
+		if (material === 'standard') await page.evaluate(() => { window.__fade.object.material.alphaTest = 0.5; });
+		await page.evaluate(async ({ distance, levels }) => {
+			const f = window.__fade;
+			f.look(distance);
+			f.targetError(levels[3]);
+			await f.settle(0);
+			f.shot('full');
+			f.targetError(levels[0]);
+			f.frame(0);
+			f.shot('before');
+			f.setFade(300);
+			f.frame(0);
+		}, { distance: CLOSE, levels: LEVELS });
+		// there is something to see through the holes of both levels
+		for (const name of ['full', 'before']) {
+			const covered = await page.evaluate((name) => window.__fade.covered(name), name);
+			expect(covered, name).toBeGreaterThan(10000);
+			expect(covered, name).toBeLessThan(110000);
+		}
+		expect((await frame(page, 'step', 0, LEVELS[3])).selected).toMatch(/1.*1.*1/);
+		for (const [now, value] of [[0, 0], [75, 0.25], [150, 0.5], [225, 0.75], [300, 1]]) {
+			const { fading } = await frame(page, 'step', now);
+			expect(fading).toBe(value < 1);
+			expect(await holes(page, 'step'), `${material} at ${value}`).toBe(0);
+			expect(await pattern(page, 'step', 'full', 'before', value), `${material} at ${value}`).toBe(0);
+		}
+		expect(await page.evaluate(() => window.__fade.object.material.alphaTest)).toBe(0.5);
+		expect(await differing(page, 'step', 'full')).toBe(0);
+		expect(await page.evaluate(() => window.__fade.glError())).toBe(0);
+		expect(errors).toEqual([]);
+		await page.close();
+		page = await page.context().newPage();
+	}
+});
+
+for (const change of ['chain', 'clone', 'replace']) {
+	test(`keeps the fade and its programs when the callback of a material is changed later (${change})`, async ({ page }) => {
+		const errors = await open(page, 'terrain', { material: 'standard' });
+		await prepare(page);
+		await frame(page, 'coarse', 0, LEVELS[0]); // the material has the code of the fade now
+		await page.evaluate((change) => {
+			const f = window.__fade;
+			const first = f.object.material;
+			const second = f.object.material.clone();
+			if (change === 'clone') {
+				// the callbacks of two hooked materials, on clones of them
+				f.materials.tint(first, '1.0, 0.2, 0.2');
+				f.materials.tint(second, '0.2, 1.0, 0.2');
+			}
+			for (const material of [first, second]) { f.object.material = material; f.frame(0); }
+			if (change === 'chain') {
+				f.materials.chain(first, '1.0, 0.2, 0.2');
+				f.materials.chain(second, '1.0, 0.2, 0.2');
+				f.materials.chain(second, '0.2, 1.0, 1.0');
+			}
+			if (change === 'replace') {
+				f.materials.tint(first, '1.0, 0.2, 0.2');
+				f.materials.tint(second, '0.2, 1.0, 0.2');
+			}
+			window.__pair = change === 'clone' ? [first, second].map(f.materials.clone) : [first, second];
+		}, change);
+		// what each draws without a fade, and then during one, one after the other in each frame
+		const use = (i) => page.evaluate((i) => { window.__fade.object.material = window.__pair[i]; }, i);
+		await page.evaluate(() => window.__fade.setFade(0));
+		for (const i of [0, 1]) {
+			await use(i);
+			await frame(page, `under ${i}`, 0, LEVELS[0]);
+			await frame(page, `over ${i}`, 0, LEVELS[1]);
+			expect(await page.evaluate((name) => window.__fade.covered(name), `over ${i}`)).toBeGreaterThan(100000);
+		}
+		expect(await differing(page, 'over 0', 'over 1')).toBeGreaterThan(50000);
+		await page.evaluate(() => window.__fade.setFade(300));
+		await frame(page, 'coarse', 0, LEVELS[0]);
+		for (const [now, value] of [[0, 0], [150, 0.5], [300, 1]]) {
+			for (const i of [0, 1]) {
+				await use(i);
+				await frame(page, 'step', now, LEVELS[1]);
+				expect(await page.evaluate(() => window.__fade.hasFadeUniforms()), `material ${i}`).toBe(true);
+				expect(await pattern(page, 'step', `over ${i}`, `under ${i}`, value), `material ${i} at ${value}`).toBe(0);
+			}
+		}
+		expect(await page.evaluate(() => window.__fade.glError())).toBe(0);
+		expect(errors).toEqual([]);
+	});
+}
 
 test('calls onUpdate for each frame of a fade, with a host that draws at once in onUpdate, and stops when the fade is over', async ({ page }) => {
 	const errors = await open(page, 'terrain', { fade: '300', host: 'update' });

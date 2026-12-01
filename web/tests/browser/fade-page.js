@@ -9,6 +9,9 @@
 // Query: model, material (auto, standard, custom, shader, transparent, hub), view (top or oblique), distance
 // (of the camera, in radii), fade (ms), logdepth (1), host (update: draw in onUpdate, as the README says),
 // box (1: a box in front of the model, drawn after it, with the material of the model).
+//
+// The model is drawn by the camera of a view: 'main', 'inset' (a camera of its own), or 'split' (an ArrayCamera, as
+// a headset has: two cameras side by side in one frame).
 
 export const BACKGROUND = [255, 0, 255];
 
@@ -30,7 +33,10 @@ const gl = renderer.getContext();
 const scene = new THREE.Scene();
 scene.background = new THREE.Color().setRGB(${BACKGROUND[0] / 255}, ${BACKGROUND[1] / 255}, ${BACKGROUND[2] / 255}, THREE.SRGBColorSpace);
 scene.add(new THREE.AmbientLight(0xffffff, 1.2), new THREE.DirectionalLight(0xffffff, 2));
-const camera = new THREE.PerspectiveCamera(40, WIDTH / HEIGHT, 0.01, 100);
+const perspective = (width) => new THREE.PerspectiveCamera(40, width / HEIGHT, 0.01, 100);
+const half = (x) => Object.assign(perspective(WIDTH / 2), { viewport: new THREE.Vector4(x, 0, WIDTH / 2, HEIGHT) });
+const eyes = [half(0), half(WIDTH / 2)];
+const cameras = { main: perspective(WIDTH), inset: perspective(WIDTH), split: new THREE.ArrayCamera(eyes) };
 
 const white = () => new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
 const placeholder = white();
@@ -54,9 +60,21 @@ const materials = {
 		fragmentShader: 'varying vec3 vPosition; void main() { gl_FragColor = vec4(fract(vPosition * 3.0), 1.0); }',
 	}),
 };
+// For the passes of a post-processing: the scene with one material for everything
+const overrides = {
+	normal: new THREE.MeshNormalMaterial({ side: THREE.DoubleSide }),
+	depth: new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }),
+	shader: materials.shader(),
+};
 const kind = query.get('material') || 'auto';
 const hub = kind === 'hub';
-const frame = () => renderer.render(scene, camera);
+const frame = (view = 'main', override = null) => {
+	scene.overrideMaterial = override && overrides[override];
+	renderer.render(scene, cameras[view]);
+	scene.overrideMaterial = null;
+};
+/** A callback that multiplies the colour by \`rgb\`, for onBeforeCompile. */
+const tint = (rgb) => new Function('shader', 'shader.fragmentShader = shader.fragmentShader.replace("#include <dithering_fragment>", "#include <dithering_fragment>\\\\n gl_FragColor.rgb *= vec3(' + rgb + ');");');
 
 const options = { onError: (error) => state.errors.push(String(error)) };
 if (query.get('fade')) options.fade = Number(query.get('fade'));
@@ -93,9 +111,21 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 window.__fade = {
 	object,
-	/** Puts the camera at \`distance\` radii from the centre of the model, looking at it. */
-	look(distance) {
+	/** Puts the camera of \`view\` at \`distance\` radii from the centre of the model, looking at it. */
+	look(distance, view = 'main') {
 		const { center, radius } = object.geometry.boundingSphere;
+		if (view === 'split') {
+			// one eye at the distance, the other one nearer: they need other nodes
+			eyes.forEach((eye, i) => {
+				eye.position.set(center.x + (i - 0.5) * 0.1 * radius, center.y, center.z + radius * distance / (i + 1));
+				eye.updateMatrixWorld();
+			});
+			cameras.split.position.copy(eyes[0].position);
+			cameras.split.updateMatrixWorld();
+			cameras.split.projectionMatrix.copy(cameras.main.projectionMatrix);
+			return;
+		}
+		const camera = cameras[view];
 		if (query.get('view') === 'oblique') {
 			camera.position.set(center.x + radius * 0.8 * distance / 2.5, center.y - radius * 2.2 * distance / 2.5, center.z + radius * 1.6 * distance / 2.5);
 			camera.up.set(0, 0, 1);
@@ -108,22 +138,36 @@ window.__fade = {
 	},
 	setFade: (ms) => { object.fade = ms; },
 	targetError: (pixels) => setTargetError(gl, pixels),
-	/** Draws one frame with the clock of the viewer at \`now\` ms (with the clock it has, when \`now\` is not given). */
-	frame(now) {
+	/**
+	 * Draws one frame of \`view\` with the clock of the viewer at \`now\` ms (with the clock it has, when \`now\` is not given),
+	 * with a material for the whole scene when \`override\` names one.
+	 */
+	frame(now, view, override) {
 		if (now !== undefined) instance().clock = () => now;
-		frame();
+		frame(view, override);
+	},
+	/** The material of the model gets callbacks, or is replaced by a clone, as an application does it. */
+	materials: {
+		tint: (material, rgb) => { material.onBeforeCompile = tint(rgb); material.needsUpdate = true; },
+		chain: (material, rgb) => {
+			const previous = material.onBeforeCompile;
+			material.onBeforeCompile = (shader, gl) => { previous(shader, gl); tint(rgb)(shader); };
+			material.customProgramCacheKey = () => rgb; // two callbacks of the same text that do not do the same
+			material.needsUpdate = true;
+		},
+		clone: (material) => Object.assign(material.clone(), { onBeforeCompile: material.onBeforeCompile }),
 	},
 	/** Draws frames at \`now\` until the nodes the view needs are all on the GPU and nothing is loading. */
-	async settle(now) {
+	async settle(now, views = ['main']) {
 		let last = -1, stable = 0;
 		for (let i = 0; i < 300 && stable < 5; i++) {
-			this.frame(now);
+			views.forEach((view) => this.frame(now, view));
 			await sleep(20);
 			const ready = Array.from(instance().mesh.status).filter((s) => s === 1).length;
 			stable = ready === last && instance().context.pending === 0 ? stable + 1 : 0;
 			last = ready;
 		}
-		this.frame(now);
+		views.forEach((view) => this.frame(now, view));
 		return last;
 	},
 	shot(name) { shots[name] = readPixels().slice(); },
