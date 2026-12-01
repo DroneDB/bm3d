@@ -273,7 +273,7 @@ public:
   
   static double &RelativeErrorThr()
   {
-    static double _err = 0.000001;
+    static thread_local double _err = 0.000001;
     return _err;
   }
   

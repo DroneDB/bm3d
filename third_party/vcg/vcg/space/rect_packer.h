@@ -57,7 +57,7 @@ public:
   };
 
 
-  static Stat &stat() { static Stat _s; return _s; }
+  static Stat &stat() { static thread_local Stat _s; return _s; }
 
 
   static  bool Pack(const std::vector<Box2x > & rectVec,  /// the set of rectangles that have to be packed (generic floats, no req.)

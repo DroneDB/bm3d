@@ -165,9 +165,9 @@ class QuadricTexHelper
       static typename VertexType::ScalarType W(VertexType * /*v*/) {return 1.0;}
       static typename VertexType::ScalarType W(VertexType & /*v*/) {return 1.0;}
       static void Merge(VertexType & /*v_dest*/, VertexType const & /*v_del*/){}
-      static  Quadric5Temp* &TDp() {static  Quadric5Temp *td; return td;}
+      static  Quadric5Temp* &TDp() {static thread_local Quadric5Temp *td; return td;}
       static  Quadric5Temp &TD() {return *TDp();}
-      static  QuadricTemp* &TDp3() {static  QuadricTemp *td3; return td3;}
+      static  QuadricTemp* &TDp3() {static thread_local QuadricTemp *td3; return td3;}
       static  QuadricTemp &TD3() {return *TDp3();}
     };
 
@@ -202,12 +202,12 @@ class TriEdgeCollapseQuadricTex: public vcg::tri::TriEdgeCollapse< TriMeshType, 
 
 // puntatori ai vertici che sono stati messi non-w per preservare il boundary
   static std::vector<VertexPointer>  & WV(){
-      static std::vector<VertexPointer> _WV; return _WV;
+      static thread_local std::vector<VertexPointer> _WV; return _WV;
     };
 
 
 
-  static TriEdgeCollapseQuadricTexParameter & Params(){static TriEdgeCollapseQuadricTexParameter p; return p;}
+  static TriEdgeCollapseQuadricTexParameter & Params(){static thread_local TriEdgeCollapseQuadricTexParameter p; return p;}
 
       // Final Clean up after the end of the simplification process
     static void Finalize(TriMeshType &m,HeapType & /*h_ret*/, BaseParameterClass *_pp)

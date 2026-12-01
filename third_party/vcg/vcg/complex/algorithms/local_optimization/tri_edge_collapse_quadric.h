@@ -132,7 +132,7 @@ public:
   
   // Pointer to the vector that store the Write flags. Used to preserve them if you ask to preserve for the boundaries.
   static std::vector<typename TriMeshType::VertexPointer>  & WV(){
-    static std::vector<typename TriMeshType::VertexPointer> _WV; return _WV;
+    static thread_local std::vector<typename TriMeshType::VertexPointer> _WV; return _WV;
   }
   
   inline TriEdgeCollapseQuadric(){}

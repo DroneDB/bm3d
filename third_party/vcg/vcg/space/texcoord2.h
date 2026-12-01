@@ -157,7 +157,7 @@ private:
 
     inline short & static_n() const
     {
-        static short _n = 0;
+        static thread_local short _n = 0;
         return _n;
     }
 

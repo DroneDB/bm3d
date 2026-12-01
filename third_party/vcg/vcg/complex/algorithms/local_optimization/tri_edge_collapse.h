@@ -49,12 +49,12 @@ public:
  /// static data to gather statistical information about the reasons of collapse failures
   class FailStat {
   public:
-  static int &Volume()           {static int vol=0; return vol;}
-  static int &LinkConditionFace(){static int lkf=0; return lkf;}
-  static int &LinkConditionEdge(){static int lke=0; return lke;}
-  static int &LinkConditionVert(){static int lkv=0; return lkv;}
-  static int &OutOfDate()        {static int ofd=0; return ofd;}
-  static int &Border()           {static int bor=0; return bor;}
+  static int &Volume()           {static thread_local int vol=0; return vol;}
+  static int &LinkConditionFace(){static thread_local int lkf=0; return lkf;}
+  static int &LinkConditionEdge(){static thread_local int lke=0; return lke;}
+  static int &LinkConditionVert(){static thread_local int lkv=0; return lkv;}
+  static int &OutOfDate()        {static thread_local int ofd=0; return ofd;}
+  static int &Border()           {static thread_local int bor=0; return bor;}
   static void Init()
   {
    Volume()           =0;
@@ -79,7 +79,7 @@ protected:
   VertexPair pos;
 
   ///mark for up_dating
-  static int& GlobalMark(){ static int im=0; return im;}
+  static int& GlobalMark(){ static thread_local int im=0; return im;}
 
   ///mark for up_dating
   int localMark;
@@ -115,7 +115,7 @@ public:
 
   virtual const char *Info(TriMeshType &m) {
     mt = &m;
-    static std::string msg;
+    static thread_local std::string msg;
     msg =
         std::to_string(int(pos.V(0)-&m.vert[0])) + " -> " +
         std::to_string(int(pos.V(1)-&m.vert[0])) +

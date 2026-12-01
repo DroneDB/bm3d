@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HeDo <ldileo@digipa.it>
+Date: Tue, 1 Dec 2026 09:00:00 +0100
+Subject: [PATCH] The mutable statics of the simplification and the packer belong to a thread
+
+The collapse of an edge keeps its working data in function-local statics: the vertices whose write flag
+it cleared (WV), the temporary quadrics of the textured collapse (TDp, TDp3) and its parameters
+(Params), the counters of the failures (FailStat) and the mark that tells a heap element that is out
+of date (GlobalMark), the text Info builds, the relative error of the minimum of a quadric
+(RelativeErrorThr), the statistics of the rectangle packer, and the index of a texture coordinate that
+has none. With one thread they are the state of the one simplification that runs; with several, two
+simplifications write to the same vector and the same pointer, and the builder fails. Each is now
+thread_local, so a thread has the state of the simplification it runs and no thread sees another's.
+A thread's state starts as the static's did (the pointers are null, the counters 0), which is what a
+simplification needs: the marks are compared with the marks of the same simplification only, so
+that where they start changes nothing, and the order of the heap, which does not read them, is the
+same as with one thread. The serial number of the heap (LocalOptimization::NextSerial) stays shared:
+it is atomic, and only the order of the numbers one simplification takes counts.
+---
+ .../algorithms/local_optimization/tri_edge_collapse.h    | 16 ++++++++--------
+ .../local_optimization/tri_edge_collapse_quadric.h       |  2 +-
+ .../local_optimization/tri_edge_collapse_quadric_tex.h   |  8 ++++----
+ vcg/math/quadric.h                                       |  2 +-
+ vcg/space/rect_packer.h                                  |  2 +-
+ vcg/space/texcoord2.h                                    |  2 +-
+ 6 files changed, 16 insertions(+), 16 deletions(-)
+
+diff --git a/vcg/complex/algorithms/local_optimization/tri_edge_collapse.h b/vcg/complex/algorithms/local_optimization/tri_edge_collapse.h
+index 0a4a869..f2e60ca 100644
+--- a/vcg/complex/algorithms/local_optimization/tri_edge_collapse.h
++++ b/vcg/complex/algorithms/local_optimization/tri_edge_collapse.h
+@@ -49,12 +49,12 @@ public:
+  /// static data to gather statistical information about the reasons of collapse failures
+   class FailStat {
+   public:
+-  static int &Volume()           {static int vol=0; return vol;}
+-  static int &LinkConditionFace(){static int lkf=0; return lkf;}
+-  static int &LinkConditionEdge(){static int lke=0; return lke;}
+-  static int &LinkConditionVert(){static int lkv=0; return lkv;}
+-  static int &OutOfDate()        {static int ofd=0; return ofd;}
+-  static int &Border()           {static int bor=0; return bor;}
++  static int &Volume()           {static thread_local int vol=0; return vol;}
++  static int &LinkConditionFace(){static thread_local int lkf=0; return lkf;}
++  static int &LinkConditionEdge(){static thread_local int lke=0; return lke;}
++  static int &LinkConditionVert(){static thread_local int lkv=0; return lkv;}
++  static int &OutOfDate()        {static thread_local int ofd=0; return ofd;}
++  static int &Border()           {static thread_local int bor=0; return bor;}
+   static void Init()
+   {
+    Volume()           =0;
+@@ -79,7 +79,7 @@ protected:
+   VertexPair pos;
+ 
+   ///mark for up_dating
+-  static int& GlobalMark(){ static int im=0; return im;}
++  static int& GlobalMark(){ static thread_local int im=0; return im;}
+ 
+   ///mark for up_dating
+   int localMark;
+@@ -115,7 +115,7 @@ public:
+ 
+   virtual const char *Info(TriMeshType &m) {
+     mt = &m;
+-    static std::string msg;
++    static thread_local std::string msg;
+     msg =
+         std::to_string(int(pos.V(0)-&m.vert[0])) + " -> " +
+         std::to_string(int(pos.V(1)-&m.vert[0])) +
+diff --git a/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric.h b/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric.h
+index 46b9d9d..c473e0c 100644
+--- a/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric.h
++++ b/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric.h
+@@ -132,7 +132,7 @@ public:
+   
+   // Pointer to the vector that store the Write flags. Used to preserve them if you ask to preserve for the boundaries.
+   static std::vector<typename TriMeshType::VertexPointer>  & WV(){
+-    static std::vector<typename TriMeshType::VertexPointer> _WV; return _WV;
++    static thread_local std::vector<typename TriMeshType::VertexPointer> _WV; return _WV;
+   }
+   
+   inline TriEdgeCollapseQuadric(){}
+diff --git a/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric_tex.h b/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric_tex.h
+index 4537d35..90777f8 100644
+--- a/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric_tex.h
++++ b/vcg/complex/algorithms/local_optimization/tri_edge_collapse_quadric_tex.h
+@@ -165,9 +165,9 @@ class QuadricTexHelper
+       static typename VertexType::ScalarType W(VertexType * /*v*/) {return 1.0;}
+       static typename VertexType::ScalarType W(VertexType & /*v*/) {return 1.0;}
+       static void Merge(VertexType & /*v_dest*/, VertexType const & /*v_del*/){}
+-      static  Quadric5Temp* &TDp() {static  Quadric5Temp *td; return td;}
++      static  Quadric5Temp* &TDp() {static thread_local Quadric5Temp *td; return td;}
+       static  Quadric5Temp &TD() {return *TDp();}
+-      static  QuadricTemp* &TDp3() {static  QuadricTemp *td3; return td3;}
++      static  QuadricTemp* &TDp3() {static thread_local QuadricTemp *td3; return td3;}
+       static  QuadricTemp &TD3() {return *TDp3();}
+     };
+ 
+@@ -202,12 +202,12 @@ class TriEdgeCollapseQuadricTex: public vcg::tri::TriEdgeCollapse< TriMeshType,
+ 
+ // puntatori ai vertici che sono stati messi non-w per preservare il boundary
+   static std::vector<VertexPointer>  & WV(){
+-      static std::vector<VertexPointer> _WV; return _WV;
++      static thread_local std::vector<VertexPointer> _WV; return _WV;
+     };
+ 
+ 
+ 
+-  static TriEdgeCollapseQuadricTexParameter & Params(){static TriEdgeCollapseQuadricTexParameter p; return p;}
++  static TriEdgeCollapseQuadricTexParameter & Params(){static thread_local TriEdgeCollapseQuadricTexParameter p; return p;}
+ 
+       // Final Clean up after the end of the simplification process
+     static void Finalize(TriMeshType &m,HeapType & /*h_ret*/, BaseParameterClass *_pp)
+diff --git a/vcg/math/quadric.h b/vcg/math/quadric.h
+index 1890d93..a2af91d 100644
+--- a/vcg/math/quadric.h
++++ b/vcg/math/quadric.h
+@@ -273,7 +273,7 @@ public:
+   
+   static double &RelativeErrorThr()
+   {
+-    static double _err = 0.000001;
++    static thread_local double _err = 0.000001;
+     return _err;
+   }
+   
+diff --git a/vcg/space/rect_packer.h b/vcg/space/rect_packer.h
+index e145bdf..7cc2a58 100644
+--- a/vcg/space/rect_packer.h
++++ b/vcg/space/rect_packer.h
+@@ -57,7 +57,7 @@ public:
+   };
+ 
+ 
+-  static Stat &stat() { static Stat _s; return _s; }
++  static Stat &stat() { static thread_local Stat _s; return _s; }
+ 
+ 
+   static  bool Pack(const std::vector<Box2x > & rectVec,  /// the set of rectangles that have to be packed (generic floats, no req.)
+diff --git a/vcg/space/texcoord2.h b/vcg/space/texcoord2.h
+index df0cfbc..6c577a9 100644
+--- a/vcg/space/texcoord2.h
++++ b/vcg/space/texcoord2.h
+@@ -157,7 +157,7 @@ private:
+ 
+     inline short & static_n() const
+     {
+-        static short _n = 0;
++        static thread_local short _n = 0;
+         return _n;
+     }
+ 
