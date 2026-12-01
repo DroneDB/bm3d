@@ -2,6 +2,18 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
+## 1.1.4
+
+The viewer applies a new target error without the camera moving. The files the builder writes are the same, and the builder is unchanged; its version follows the release.
+
+- **A new target error applies without a camera movement (viewer).** `setTargetError` changed the
+  error of the WebGL context, but the traversal of a model returned early while the view was the
+  same, every node it had chosen was there and none was waited for, and did not look at the error:
+  the new error took effect only when the camera moved next. The traversal now also runs again when
+  the target error differs from that of its last traversal, so the nodes a smaller error needs are
+  asked for, and a larger one draws fewer nodes, in the next frame. Models drawn on one context
+  each compare with their own last traversal.
+
 ## 1.1.3
 
 Textures that cut texels out are kept and drawn as cutouts, the colours of faces stay sharp along their borders, and the faces without a texture of a textured model keep their colour. PLY files of mixed property types and float colours, and texture coordinates outside 0..1, are read. A file with a cutout opens in an older viewer, drawn opaque. The files of models without cutouts, colours of faces or faces without a texture beside textured ones are the same, but for the coarse levels of textured models whose simplified texture coordinates fall just past an edge of their texture (below). The viewer draws cutouts, draws both sides of the triangles and gives the principal axes of a model.
