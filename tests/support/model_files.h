@@ -35,6 +35,10 @@ struct GridTexCoords {
 // `texture` (a file in `folder`): writes grid.obj and grid.mtl
 void writeGridModel(const fs::path& folder, int cells, const std::string& texture, const GridTexCoords& uv = {});
 
+// A row of squares, two triangles each, one for each texture (files in `folder`, each with a material of
+// its own): writes several.obj and several.mtl
+void writeSeveralTexturesModel(const fs::path& folder, const std::vector<std::string>& textures);
+
 // Two triangles over a square with texture coordinates, and the material that names the texture
 // file (in `folder`): writes model.obj and model.mtl. `uv` replaces the four "vt" lines.
 void writeTexturedModel(const fs::path& folder, const std::string& texture, const char* uv = nullptr);

@@ -118,8 +118,8 @@ workflow runs them.
   make the nodes of a level, their textures, the levels of the texture pyramid, the tiles that are
   written to and read back from disk, the decoding of the textures and the compression of the nodes
   together. The file is the same with any number of threads (the metadata block names the number
-  that built it), and what the threads hold in memory at one time is at most 64 MiB for each beyond
-  what the build holds with one.
+  that built it). The memory the work in flight holds is bounded: the peak of a build is at most a
+  quarter more than the one of a build with a single thread, and 64 MiB for each thread.
 - `--metadata <file.json>` is a JSON object whose members are stored in the metadata block of the
   file, after the ones bm3d writes (`generator`, `buildOptions` and `source`), in their order and
   with their values unchanged. The top-level keys `generator`, `buildOptions`, `source` and any

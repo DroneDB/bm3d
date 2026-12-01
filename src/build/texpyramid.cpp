@@ -237,6 +237,7 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::Wor
 	}
 	if(progress)
 		progress->expect(2 * total);
+	//the file whose reading is told next: each file is read twice (see below), so the count starts again
 	size_t told = 0;
 	const auto read = [&]() {
 		if(progress)
@@ -268,6 +269,7 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::Wor
 		counted.commitAll();
 	}
 	const ToneMap toneMap = ToneMap::stretch(samples);
+	told = 0;
 
 	//The textures are decoded on the threads and given to the pyramid in the order of the files, which
 	//is the order that decides what the cache spills. The textures that are being decoded or wait for

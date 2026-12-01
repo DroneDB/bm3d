@@ -52,6 +52,22 @@ void writeGridModel(const fs::path& folder, int cells, const std::string& textur
     writeTextFile(folder / "grid.mtl", "newmtl m\nKd 1 1 1\nmap_Kd " + texture + "\n");
 }
 
+void writeSeveralTexturesModel(const fs::path& folder, const std::vector<std::string>& textures) {
+    std::ostringstream obj, mtl;
+    obj << "mtllib several.mtl\n";
+    for (size_t i = 0; i < textures.size(); i++) {
+        const int x = int(i) * 2;
+        mtl << "newmtl m" << i << "\nKd 1 1 1\nmap_Kd " << textures[i] << "\n";
+        obj << "v " << x << " 0 0\nv " << x + 1 << " 0 0\nv " << x + 1 << " 1 0\nv " << x << " 1 0\n"
+            << "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl m" << i << "\n";
+        const int a = int(i) * 4 + 1;
+        obj << "f " << a << "/" << a << " " << a + 1 << "/" << a + 1 << " " << a + 2 << "/" << a + 2 << "\n";
+        obj << "f " << a << "/" << a << " " << a + 2 << "/" << a + 2 << " " << a + 3 << "/" << a + 3 << "\n";
+    }
+    writeTextFile(folder / "several.obj", obj.str());
+    writeTextFile(folder / "several.mtl", mtl.str());
+}
+
 void writeTexturedModel(const fs::path& folder, const std::string& texture, const char* uv) {
     writeTextFile(folder / "model.obj",
                   std::string("mtllib model.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n") +

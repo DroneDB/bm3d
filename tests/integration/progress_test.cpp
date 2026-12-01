@@ -85,6 +85,39 @@ TEST(BuildProgress, aTexturedModelReportsTheReadingOfItsTextures) {
     EXPECT_EQ(seen.phases(), (std::vector<std::string>{"reading-mesh", "reading-textures", "building-levels", "saving"}));
 }
 
+// The textures are read twice (once for the stretch of their samples and once for the pyramid), and each
+// reading counts the bytes of its file: the phase ends where the next one starts, the textures being of
+// different sizes and decoded on several threads
+TEST(BuildProgress, theReadingOfSeveralTexturesOfDifferentSizesEndsWhereTheLevelsStart) {
+    TempDir dir;
+    std::vector<std::string> names;
+    for (int i = 0; i < 6; i++) {
+        names.push_back("t" + std::to_string(i) + ".png");
+        const int side = 16 + i * 60;
+        writePng(dir.file(names.back()), makeRaster(side, side, 3, [](int band, int x, int y) {
+                     return double((x * 7 + y * 13 + band * 50 + (x * y) / 11) % 256);
+                 }));
+    }
+    writeSeveralTexturesModel(dir.path(), names);
+    for (int threads : {1, 8}) {
+        Seen seen;
+        bm3d::BuildOptions o = options(seen);
+        o.threads = threads;
+        bm3d::build(dir.file("several.obj"), dir.file("several.bm3d"), o);
+        expectWellFormed(seen);
+        double largestOfTextures = 0, startOfLevels = 1;
+        for (const auto& report : seen.reports) {
+            if (std::string(report.phase) == "reading-textures")
+                largestOfTextures = std::max(largestOfTextures, report.fraction);
+            if (std::string(report.phase) == "building-levels")
+                startOfLevels = std::min(startOfLevels, report.fraction);
+        }
+        EXPECT_GE(seen.count("reading-textures"), 4u) << threads << " threads";
+        // all the work of the phase is told: its last report is at the place where the next phase begins
+        EXPECT_NEAR(largestOfTextures, startOfLevels, 0.011) << threads << " threads";
+    }
+}
+
 // Every format counts the bytes (or the elements) it reads, so that a long file reports as it is read
 TEST(BuildProgress, theReadingOfEachFormatReportsBeforeItIsDone) {
     TempDir dir;

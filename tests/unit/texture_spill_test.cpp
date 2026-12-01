@@ -8,6 +8,7 @@
 // make the levels smaller, and the build does not stop when one thread has to wait for work behind it.
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "build/texpyramid.h"
 #include "common/ordered_executor.h"
 #include "io/image/image.h"
+#include "pictures.h"
 #include "temp_dir.h"
 
 namespace {
@@ -161,6 +163,44 @@ TEST(TextureSpill, aTileThatIsStillInMemoryIsReadAsItWasWhenItIsSpilledLater) {
             same += first[size_t(y) * 1300 + size_t(x)] == original[size_t(y) * kWidth + size_t(x)] ? 1 : 0;
     EXPECT_GT(same, 0u);
     EXPECT_LT(same, size_t(1300) * 1100);
+}
+
+// Counts what a stage tells of its work
+class CountingProgress : public WorkProgress {
+public:
+    void expect(uint64_t units) override { expected += units; }
+    void advance(uint64_t units) override { advanced += units; }
+    uint64_t expected = 0, advanced = 0;
+};
+
+TEST(TextureReading, theBytesToldAreTheBytesOfTheFilesTwiceWhateverTheNumberOfThreads) {
+    // each file is read twice (for the stretch of its samples and for the pyramid), so the work is twice the
+    // bytes of the files, told as the readings end, in whatever order the threads end them
+    TempDir dir;
+    std::vector<LoadTexture> textures;
+    uint64_t bytes = 0;
+    for (int i = 0; i < 7; i++) {
+        const int side = 20 + i * 150;
+        const std::filesystem::path file = dir.file("t" + std::to_string(i) + ".bmp");
+        bm3dtest::writeBmp(file, bm3dtest::makeRaster(side, side, 3, [](int band, int x, int y) { return double((x + y * 3 + band) % 256); }));
+        textures.emplace_back(bm3dtest::pathToUtf8(file));
+        bytes += std::filesystem::file_size(file);
+    }
+    for (int threads : {1, 3, 16}) {
+        TempDir scratch;
+        TexAtlas atlas;
+        atlas.storage_prefix = bm3dtest::pathToUtf8(scratch.file("tiles"));
+        OrderedExecutor executor(threads);
+        atlas.executor = &executor;
+        CountingProgress progress;
+        std::vector<LoadTexture> mine = textures;
+        ASSERT_TRUE(atlas.addTextures(mine, &progress));
+        EXPECT_EQ(progress.expected, 2 * bytes) << threads << " threads";
+        EXPECT_EQ(progress.advanced, 2 * bytes) << threads << " threads";
+        // the sizes of the textures are set for the kd-tree
+        for (size_t i = 0; i < mine.size(); i++)
+            EXPECT_EQ(mine[i].width, uint32_t(20 + int(i) * 150)) << threads << " threads, texture " << i;
+    }
 }
 
 }  // namespace

@@ -4,7 +4,13 @@ All notable changes to bm3d are listed here. The version is in `VERSION`.
 
 ## 1.3.0
 
-The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them: the content hash of every model is the one of 1.2.0 with 1, 2, 4, 16 and 30 threads, and the files of builds with the same number of threads are the same byte for byte. The files do not change (the generator in the metadata block names the version). @@NUMBERS@@
+The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them, and the file of 1.2.0: the content hash is the one of 1.2.0 for the nine models it was checked on (four of them with 1, 2, 4, 16 and 30 threads, five that spill their textures to disk with 2, 8 and 30), and two builds with the same number of threads write the same bytes. Only the version in the generator of the metadata block differs from 1.2.0.
+
+Measured on a 32 thread machine that other builds shared (load 5 to 15), median of 3 runs against 1.2.0 on the same
+model, with 8 threads: `aukerman` 12.5 s to 5.6 s, `TexturedModel` (1.6 gigapixels of texture, which spills)
+117.5 s to 34.4 s, `zoo-master` (one run) 257 s to 60 s, `monolith2` 18.8 s to 6.7 s. With 2 threads: `aukerman`
+18.7 s to 15.3 s, `TexturedModel` 141 s to 103 s. With 1 thread `aukerman` is 22.9 s and 21.9 s. The peak memory
+is at most a quarter more than 1.2.0's and 64 MiB for each thread (`TexturedModel`, 8 threads: 4584 MiB to 5673 MiB).
 
 - **Every phase of the build runs on the threads.** The nodes of a level are made in stages: the triangles
   of a cell are copied out of the kd-tree, split along their seams, and the texture of the node is planned
@@ -29,9 +35,9 @@ The build uses the threads it is given for all its work, not only for the encodi
   are taken in the order the caller asks. The executor, with its threads, is gone when `build()` returns or
   throws.
 - **The memory is bounded.** The bytes that the work in flight holds (the canvas of a node and the tiles it
-  reads, the tiles being spilled or read back, a texture being decoded, a chunk being compressed) are held
-  to 64 MiB for each thread by a budget the calling thread takes from before it starts the work, and one
-  node is always admitted. @@MEMORY@@
+  reads, the tiles being spilled or read back, a chunk being compressed) are held to 64 MiB for each thread by
+  a budget the calling thread takes from before it starts the work, and one node is always admitted; the
+  textures being decoded are held to that and an eighth of the tile cache.
 - **Warnings and failures are the first node's.** The warnings a node gives are told to the logger on the
   thread that called `build()`, in the order of the nodes, whatever the number of threads. When nodes fail
   the failure is that of the first node in the order of the nodes, whatever the stage they failed in and
@@ -41,7 +47,7 @@ The build uses the threads it is given for all its work, not only for the encodi
 - **`BM3D_PROFILE=1`.** The build ends with a line for each phase in the warnings (`profile reading-mesh: 0.187 s`):
   the wall time of the reading of the mesh and of the textures, of the kd-trees, of the levels and of the
   saving, and the time the threads spent in each stage of a node, added up (`of thread time`). Without the
-  variable, or with another value, nothing is added. @@PROFILE@@
+  variable, or with another value, nothing is added.
 - **VCGLib patch 0013.** The simplification and the packer kept their working data in function-local
   statics (the vertices a collapse locked, the temporary quadrics and the parameters of the textured collapse,
   the marks of the heap, the counters of failures, the statistics of the packer), and the flags of the
