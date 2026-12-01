@@ -22,7 +22,7 @@ export const FADE_PAGE = `<!doctype html>
 import * as THREE from 'three';
 
 const query = new URLSearchParams(location.search);
-const state = (window.__state = { loaded: false, updates: 0, errors: [] });
+const state = (window.__state = { loaded: false, updates: 0, fadingFrames: 0, errors: [] });
 const { Bm3dObject, setTargetError } = await import('/dist/bm3d-viewer.js');
 
 const WIDTH = 400, HEIGHT = 300;
@@ -72,6 +72,7 @@ const frame = (view = 'main', override = null) => {
 	scene.overrideMaterial = override && overrides[override];
 	renderer.render(scene, cameras[view]);
 	scene.overrideMaterial = null;
+	if (object && object.fading) state.fadingFrames++;
 };
 /** A callback that multiplies the colour by \`rgb\`, for onBeforeCompile. */
 const tint = (rgb) => new Function('shader', 'shader.fragmentShader = shader.fragmentShader.replace("#include <dithering_fragment>", "#include <dithering_fragment>\\\\n gl_FragColor.rgb *= vec3(' + rgb + ');");');
@@ -239,6 +240,8 @@ window.__fade = {
 	hasFadeUniforms: () => instance().fadeUniforms !== null,
 	pending: () => instance().context.pending,
 	updates: () => state.updates,
+	/** The frames that were drawn while the model fades. */
+	fadingFrames: () => state.fadingFrames,
 	glError: () => gl.getError(),
 	sleep,
 };

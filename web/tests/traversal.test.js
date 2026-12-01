@@ -7,7 +7,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { getContext } from '../src/context.js';
+import { GlContext } from '../src/context.js';
 import { Instance } from '../src/instance.js';
 import { ABSENT, LOADING, READY } from '../src/mesh.js';
 import { PriorityQueue } from '../src/priority-queue.js';
@@ -34,18 +34,23 @@ function meshOf({ nodeCount, sink, rootCount, firstPatch, patches }, next) {
 	return mesh;
 }
 
-/** An instance on `mesh` that sees everything; the error of a node in pixels is `errors[node]`. */
-function instanceOf(mesh, errors) {
+/**
+ * An instance on `mesh` whose node n has the error `errors[n]` in pixels and adds to the drawing if `inView[n]`
+ * (its expanded sphere is in the frustum; by default every node).
+ */
+function instanceOf(mesh, errors, inView = null) {
 	const instance = new Instance(fakeGl());
-	instance.context = getContext(instance.gl);
+	instance.context = new GlContext(instance.gl);
 	instance.mesh = mesh;
 	instance.nodeError = (n) => errors[n];
-	instance.isVisible = () => true;
+	// (the traversal asks for the sphere of a node: its first number is made the number of the node)
+	for (let n = 0; n < mesh.nodeCount; n++) mesh.spheres[n * 5] = n;
+	instance.isVisible = (n) => !inView || inView[n] === 1;
 	return instance;
 }
 
 /** The selection of viewer 1.3.0: as it was in its traversal, without the listing of the nodes. */
-function selection130(instance, errors) {
+function selection130(instance, errors, inView = null) {
 	const { mesh, drawBudget } = instance;
 	const { currentError } = instance.context;
 	const n = mesh.nodeCount;
@@ -63,7 +68,7 @@ function selection130(instance, errors) {
 	const expand = (node) => {
 		if (drawSize > drawBudget) return false;
 		if (mesh.status[node] !== READY) return false;
-		drawSize += mesh.vertexCounts[node] * 0.8;
+		if (!inView || inView[node]) drawSize += mesh.vertexCounts[node] * 0.8;
 		return true;
 	};
 	for (let i = 0; i < mesh.rootCount; i++) insert(i);
@@ -80,7 +85,29 @@ function selection130(instance, errors) {
 			if (!visited[child]) insert(child);
 		}
 	}
-	return { selected, nblocked, drawSize };
+	return { selected, nblocked, drawSize, queued: queue.size, currentError };
+}
+
+/** Whether viewer 1.3.0 traverses again when the view did not change, after a traversal with the result `last`. */
+function traversesAgain130(instance, last) {
+	if (last.currentError !== instance.context.currentError) return true;
+	if (last.selected.some((selected, n) => selected && instance.mesh.status[n] === ABSENT)) return true;
+	return last.queued > 0 || last.nblocked > 0;
+}
+
+/**
+ * What culling does to a state: the error of a node whose tight sphere is out of the frustum is 1000 times smaller, so a
+ * node may be taken before one of its parents; the expanded sphere, which holds the tight one, may be in it or not.
+ */
+function cull(errors, next) {
+	const share = next();
+	const inView = new Uint8Array(errors.length).fill(1);
+	for (let n = 0; n < errors.length; n++) {
+		if (next() >= share) continue;
+		errors[n] /= 1000;
+		inView[n] = next() < 0.5 ? 1 : 0;
+	}
+	return inView;
 }
 
 /** A hierarchy with a random state of its nodes: errors that never grow from parent to child, some above the target error. */
@@ -115,6 +142,56 @@ describe('the selection', () => {
 			if (expected.nblocked === 3) stopped++;
 		}
 		expect(stopped).toBeGreaterThan(500); // the states where it stops early are among them
+	});
+
+	it('is that of viewer 1.3.0 when nodes are out of the frustum', () => {
+		const next = randomNumbers(31);
+		let before = 0;
+		for (let trial = 0; trial < 3000; trial++) {
+			const { mesh, errors, parents } = randomState(next);
+			const inView = cull(errors, next);
+			const instance = instanceOf(mesh, errors, inView);
+			if (next() < 0.5) instance.context.currentError = 0.01; // (so that a node out of the frustum may be wanted)
+			if (next() < 0.4) instance.drawBudget = next() * 8000;
+			const expected = selection130(instance, errors, inView);
+			instance.traversal();
+			expect(Array.from(instance.selected), `trial ${trial}`).toEqual(Array.from(expected.selected));
+			expect(instance.nblocked).toBe(expected.nblocked);
+			expect(instance.drawSize).toBe(expected.drawSize);
+			if (parents.some((list, n) => list.some((parent) => expected.selected[n] && errors[parent] < errors[n]))) before++;
+		}
+		expect(before).toBeGreaterThan(100); // the states where a node comes before one of its parents are among them
+	});
+
+	it('is made again for a view that did not change exactly when viewer 1.3.0 makes it again', () => {
+		const next = randomNumbers(41);
+		const seen = { again: 0, not: 0 };
+		for (let trial = 0; trial < 500; trial++) {
+			const { mesh, errors } = randomState(next);
+			const inView = cull(errors, next);
+			const instance = instanceOf(mesh, errors, inView);
+			instance.sameResolution = true;
+			if (next() < 0.3) instance.drawBudget = next() * 8000;
+			let expected = selection130(instance, errors, inView);
+			instance.traversal();
+			for (let frame = 0; frame < 12; frame++) {
+				const draw = next();
+				for (let n = 0; n < mesh.sink; n++) {
+					if (draw < 0.4) mesh.status[n] = READY;
+					else if (draw < 0.7 && next() < 0.2) mesh.status[n] = [ABSENT, LOADING, READY][Math.floor(next() * 3)];
+				}
+				if (next() < 0.1) instance.context.currentError = 0.01 + 10 * next();
+				const again = traversesAgain130(instance, expected);
+				if (again) expected = selection130(instance, errors, inView);
+				const last = instance.selected;
+				instance.traversal();
+				expect(instance.selected !== last, `trial ${trial} frame ${frame}`).toBe(again);
+				expect(Array.from(instance.selected)).toEqual(Array.from(expected.selected));
+				seen[again ? 'again' : 'not']++;
+			}
+		}
+		expect(seen.again).toBeGreaterThan(500);
+		expect(seen.not).toBeGreaterThan(500);
 	});
 
 	it('is made again when the view did not change only while a node is waited for', () => {
@@ -222,6 +299,51 @@ describe('the nodes that are listed to be loaded', () => {
 		expect(listed(instance)).toEqual([4, 5, 6]);
 		wide.status.fill(LOADING, 4, 7);
 		expect(listed(instance)).toEqual([]);
+	});
+
+	it('stop being asked for when the view is still and the cache is full', () => {
+		const next = randomNumbers(53);
+		let full = 0;
+		for (let trial = 0; trial < 300; trial++) {
+			const { mesh, errors } = randomState(next);
+			const inView = trial % 2 ? cull(errors, next) : null;
+			const instance = instanceOf(mesh, errors, inView);
+			const { context } = instance;
+			if (trial % 2) context.currentError = 0.01;
+			const sizes = Array.from({ length: mesh.sink }, () => 50 + Math.floor(next() * 100));
+			const total = sizes.reduce((sum, size) => sum + size, 0);
+			mesh.status.fill(ABSENT);
+			context.meshes = [mesh];
+			context.maxCacheSize = total * (0.2 + 0.6 * next());
+			if (next() < 0.3) instance.drawBudget = next() * 8000;
+			let requests = 0;
+			mesh.requestCount = () => 1;
+			mesh.request = (c, id) => {
+				requests++;
+				mesh.status[id] = LOADING;
+				c.cacheSize += sizes[id];
+				c.slots.reserve(1);
+			};
+			mesh.release = (c, id) => {
+				mesh.status[id] = ABSENT;
+				c.cacheSize -= sizes[id];
+			};
+			for (let frame = 1; frame <= 300; frame++) {
+				context.frame = frame;
+				instance.traversal();
+				context.updateCache();
+				if (frame === 200) requests = 0; // all that the view needs, and the cache can hold, is there by now
+				for (let n = 0; n < mesh.sink; n++) {
+					if (mesh.status[n] !== LOADING || next() < 0.5) continue; // some arrive
+					mesh.status[n] = READY;
+					context.slots.release();
+				}
+			}
+			expect(requests, `trial ${trial}`).toBe(0);
+			expect(mesh.status.includes(LOADING)).toBe(false);
+			if (context.cacheSize > context.maxCacheSize) full++;
+		}
+		expect(full).toBeGreaterThan(100);
 	});
 
 	it('are none when every node that is wanted is there', () => {

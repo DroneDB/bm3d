@@ -457,7 +457,8 @@ for (const change of ['chain', 'clone', 'replace']) {
 test('calls onUpdate for each frame of a fade, with a host that draws at once in onUpdate, and stops when the fade is over', async ({ page }) => {
 	const errors = await open(page, 'terrain', { fade: '300', host: 'update' });
 	await prepare(page);
-	const before = await page.evaluate(() => window.__fade.updates());
+	const counts = () => page.evaluate(() => ({ updates: window.__fade.updates(), frames: window.__fade.fadingFrames() }));
+	const before = await counts();
 	const started = Date.now();
 	await page.evaluate(() => {
 		window.__fade.useRealClock();
@@ -466,14 +467,16 @@ test('calls onUpdate for each frame of a fade, with a host that draws at once in
 	});
 	await page.waitForFunction(() => !window.__fade.fading(), undefined, { timeout: 20000 });
 	const elapsed = Date.now() - started;
-	const updates = (await page.evaluate(() => window.__fade.updates())) - before;
+	const during = await counts();
+	const frames = during.frames - before.frames;
 	expect(elapsed).toBeGreaterThanOrEqual(250);
-	expect(updates).toBeGreaterThanOrEqual(3);
+	expect(frames).toBeGreaterThanOrEqual(3);
+	expect(during.updates - before.updates).toBe(frames); // one for each frame of the fade
 	// the host drew the last step in onUpdate: it equals the view without a fade, and nothing is called after it
 	await page.evaluate(() => window.__fade.shot('end'));
 	expect(await differing(page, 'end', 'full')).toBe(0);
 	await page.waitForTimeout(300);
-	expect((await page.evaluate(() => window.__fade.updates())) - before).toBeLessThanOrEqual(updates + 1);
+	expect(await counts()).toEqual(during);
 	expect(errors).toEqual([]);
 });
 
