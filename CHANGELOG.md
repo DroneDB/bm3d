@@ -11,7 +11,7 @@ model, with 8 threads: `aukerman` 12.5 s to 5.6 s, `TexturedModel` (1.6 gigapixe
 117.5 s to 34.4 s, `zoo-master` (one run) 257 s to 60 s, `monolith2` 18.8 s to 6.7 s. With 2 threads: `aukerman`
 18.7 s to 15.3 s, `TexturedModel` 141 s to 103 s. With 1 thread `aukerman` is 22.9 s and 21.9 s. The peak memory
 is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was measured (`TexturedModel`, 8 threads:
-4584 MiB to 5040 MiB, and the models made to take the most, below).
+4584 MiB to 5085 MiB, and the models made to take the most, below).
 
 - **Every phase of the build runs on the threads.** The nodes of a level are made in stages: the triangles
   of a cell are copied out of the kd-tree, split along their seams, and the texture of the node is planned
@@ -42,12 +42,12 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was me
   a budget the calling thread takes from before it starts the work, and one piece of work is always admitted.
   A node asks for the tiles it reads in parts of as much as a thread may hold, each drawn and let go of before
   the memory of the next is taken, so that a node of small charts all over the textures does not keep them
-  all: a model of 32 JPEG textures of 8192 pixels whose nodes read every tile takes 5.7 GB with 8
-  threads (4.4 GB with 1.2.0). The textures that are decoded at the same time are held to an eighth more than
+  all: a model of 32 JPEG textures of 8192 pixels whose nodes read every tile takes 5.0 GiB with 8
+  threads (4.2 GiB with 1.2.0). The textures that are decoded at the same time are held to an eighth more than
   decoding one at a time takes (the cache and a texture) and that limit, by the size that the header of each
   file says and what its decoder keeps besides (the coefficients of a progressive JPEG, the second picture
   that stb makes, the mask of a cutout): 16 JPEG textures of 16384 pixels and one colour, 4 MB each, take
-  7.8 GB with 30 threads (5.2 GB with 1.2.0). The samples of TIFF textures are counted within the same limit,
+  7.0 GiB with 30 threads (4.9 GiB with 1.2.0). The samples of TIFF textures are counted within the same limit,
   the strip that is decoded included. With glibc the program has the blocks of 4 MB and more mapped on their
   own: the tiles, which any thread makes and any other lets go of, left holes in the arenas of the threads.
 - **A tile that cannot be written ends the build.** The tiles that are spilled are encoded on the threads and
@@ -78,7 +78,7 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was me
   the static did (`scripts/sync-vcg.py --check` passes; `PROVENANCE.md` lists it).
 - **VCGLib patch 0014.** The packer of a node filled a grid of the whole container with zeros, up to 1.2 GB for
   each thread, however little of it the charts cover: it takes the memory of what they cover now (`OfficePlan`
-  with 30 threads takes 2.1 GB instead of 5.3 GB; 1.5 GB with 1.2.0).
+  with 30 threads takes 2.0 GiB instead of 5.0 GiB; 1.4 GiB with 1.2.0).
 - **A thread sanitizer job in `sanitizers.yml`** runs the unit, integration, robustness and determinism
   tests under ThreadSanitizer. Tests: the executor and its budget, the order of the warnings and of the
   failures of the nodes with a fault in a stage of two nodes, spilled tiles and a cache that holds less than a
