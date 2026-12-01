@@ -109,7 +109,7 @@ export class Bm3dMesh {
 
 	/** Starts loading node `id` for `context`; `instance.onUpdate` is called when it is there. */
 	request(context, id, instance) {
-		const load = { controller: new AbortController(), waiting: 0, retries: 0, failure: null, instance, claim: new SlotClaim(context.slots, this.requestCount(id)) };
+		const load = { controller: new AbortController(), waiting: 0, failed: new Set(), instance, claim: new SlotClaim(context.slots, this.requestCount(id)) };
 		this.loads[id] = load;
 		this.status[id] = LOADING;
 		context.pending++;
@@ -118,18 +118,24 @@ export class Bm3dMesh {
 		// The geometry first: when the texture follows the payload in the file, its request is the one that
 		// fetches both, and the texture part finds it under way
 		if (this.hasUvs) this.texref[this.textureOf(id)]++;
-		this.start(context, id, load, (signal) => this.loadGeometry(context, id, load, signal));
-		if (this.hasUvs) this.start(context, id, load, () => this.ensureTexture(context, this.textureOf(id), load.claim));
+		this.start(context, id, load, () => this.startGeometry(context, id, load));
+		if (this.hasUvs) this.start(context, id, load, () => this.startTexture(context, id, load));
 	}
 
-	/** One part of a node (its geometry, its texture): run `task`, again if the request failed. */
+	/**
+	 * One part of a node (its geometry, its texture): run `task`, again if it failed. A task returns
+	 * `{ request, done }`: `done` is the promise of the part, and `request` an object that stands for the request
+	 * the part is read with, the same one for the two parts of a node that one request reads.
+	 */
 	start(context, id, load, task) {
 		load.waiting++;
-		const attempt = () =>
-			task(load.controller.signal).then(
+		const attempt = () => {
+			const { request, done } = task();
+			done.then(
 				() => this.partDone(context, id, load),
-				(error) => this.partFailed(context, id, load, error, attempt),
+				(error) => this.partFailed(context, id, load, request, error, attempt),
 			);
+		};
 		attempt();
 	}
 
@@ -143,14 +149,13 @@ export class Bm3dMesh {
 		context.updateCache();
 	}
 
-	partFailed(context, id, load, error, again) {
+	partFailed(context, id, load, request, error, again) {
 		if (this.loads[id] !== load) return;
 		const dataError = error instanceof Bm3dError && (error.code === ErrorCode.CORRUPT_NODE || error.code === ErrorCode.CORRUPT_TEXTURE);
-		// The two parts of a node that one request fetched fail with the same error: that is one failure
-		const sameFailure = error === load.failure;
-		if (!dataError && (sameFailure || load.retries < MAX_RETRIES)) {
-			if (!sameFailure) load.retries++;
-			load.failure = error;
+		// The two parts of a node that one request reads fail with it: that is one failure. A request is told
+		// from another by itself, not by its error: each of them may fail with the same object
+		if (!dataError && (load.failed.has(request) || load.failed.size < MAX_RETRIES)) {
+			load.failed.add(request);
 			again();
 			return;
 		}
@@ -165,8 +170,22 @@ export class Bm3dMesh {
 		else console.error(`bm3d: node ${id} of ${this.url}:`, error);
 	}
 
-	async loadGeometry(context, id, load, signal) {
-		const bytes = await this.readPayload(context, id, load.claim, signal);
+	/** The geometry part of node `id` (see start). */
+	startGeometry(context, id, load) {
+		const { request, bytes } = this.readPayload(context, id, load.claim, load.controller.signal);
+		return { request, done: this.loadGeometry(context, id, load, bytes) };
+	}
+
+	/** The texture part of node `id` (see start). */
+	startTexture(context, id, load) {
+		const tex = this.textureOf(id);
+		if (this.texids[tex]) return { request: {}, done: Promise.resolve() };
+		const request = this.textureLoads.get(tex) || this.startTextureLoad(context, tex, load.claim);
+		return { request, done: request.promise };
+	}
+
+	async loadGeometry(context, id, load, bytesPromise) {
+		const bytes = await bytesPromise;
 		if (this.loads[id] !== load) return;
 		const model = await this.decoder.decode(bytes, {
 			vertexCount: this.vertexCounts[id],
@@ -220,24 +239,22 @@ export class Bm3dMesh {
 	}
 
 	/**
-	 * The bytes of the payload of node `id`: from the request that also fetches its texture, or from one of
-	 * their own. Every request holds one of the slots of `claim` (see RequestSlots) while it is open.
+	 * The bytes of the payload of node `id` as `{ request, bytes }` (`bytes` is a promise): from the request that
+	 * also reads its texture, or from one of their own. Every request holds one of the slots of `claim` (see
+	 * RequestSlots) while it is open.
 	 */
 	readPayload(context, id, claim, signal) {
-		if (this.canReadWithTexture(id)) return this.startTextureLoad(context, this.textureOf(id), claim, id).payload;
+		if (this.canReadWithTexture(id)) {
+			const request = this.startTextureLoad(context, this.textureOf(id), claim, id);
+			return { request, bytes: request.payload };
+		}
 		const [start, end] = this.payloadRange(id);
-		return claim.run(signal, () => this.source.read(start, end, { signal }));
-	}
-
-	/** Resolves when texture `tex` is on the GPU; several nodes that share it wait for one request. */
-	ensureTexture(context, tex, claim) {
-		if (this.texids[tex]) return Promise.resolve();
-		return (this.textureLoads.get(tex) || this.startTextureLoad(context, tex, claim)).promise;
+		return { request: {}, bytes: claim.run(signal, () => this.source.read(start, end, { signal })) };
 	}
 
 	/**
 	 * Starts loading texture `tex`: `{ controller, promise, payload }`, kept in textureLoads until it
-	 * ends. Given the node `id` whose payload comes just before it (canReadWithTexture), one request reads
+	 * ends, so that the nodes that share the texture wait for one request. Given the node `id` whose payload comes just before it (canReadWithTexture), one request reads
 	 * both and `payload` resolves to the bytes of the payload. The request belongs to the texture: it is
 	 * stopped when no node wants the texture any more (see release), not when the node that started it goes.
 	 */
@@ -264,14 +281,20 @@ export class Bm3dMesh {
 			load.payload = both.then(([first]) => first);
 			bytes = both.then(([, second]) => second);
 		}
-		load.promise = this.loadTexture(context, tex, bytes).finally(forget);
+		load.promise = this.loadTexture(context, tex, bytes, signal).finally(forget);
 		load.promise.catch(() => {}); // the parts that wait for it report its failure
 		this.textureLoads.set(tex, load);
 		return load;
 	}
 
-	async loadTexture(context, tex, bytesPromise) {
+	/**
+	 * Puts texture `tex` on the GPU. When `signal` is aborted no node waits for it any more (see release): it stops
+	 * there, also between the end of the request and the upload. The texture may have been asked for again
+	 * since, by another load that uploads it.
+	 */
+	async loadTexture(context, tex, bytesPromise, signal) {
 		const bytes = new Uint8Array(await bytesPromise);
+		if (signal.aborted) return;
 		checkTexture(bytes, tex);
 		let image;
 		try {
@@ -279,7 +302,7 @@ export class Bm3dMesh {
 		} catch (cause) {
 			throw new Bm3dError(ErrorCode.CORRUPT_TEXTURE, `texture ${tex} could not be decoded by the browser`, { cause });
 		}
-		if (this.texref[tex] === 0) return; // every node that wanted it has gone
+		if (signal.aborted) return;
 		if (textureHasAlpha(bytes)) this.hasCutout = true;
 		this.texids[tex] = uploadTexture(context.gl, image);
 	}
@@ -307,7 +330,7 @@ export class Bm3dMesh {
 		if (--this.texref[tex] > 0) return;
 		const loading = this.textureLoads.get(tex);
 		if (loading) {
-			// No node waits for the texture: its request is of no use. A node that asks for it later starts another
+			// No node waits for the texture: its load is of no use. A node that asks for it later starts another
 			loading.controller.abort();
 			this.textureLoads.delete(tex);
 		}

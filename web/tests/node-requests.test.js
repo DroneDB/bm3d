@@ -168,6 +168,81 @@ describe('the request of a node that is dropped', () => {
 	});
 });
 
+describe('a texture that is being decoded', () => {
+	/** Image as the browser has it, whose decode() ends when the test says. */
+	function decodedByHand() {
+		const pending = [];
+		globalThis.Image = class {
+			decode() {
+				return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+			}
+		};
+		return pending;
+	}
+	const until = async (done) => {
+		for (let i = 0; !done(); i++) {
+			expect(i).toBeLessThan(500);
+			await new Promise((resolve) => setTimeout(resolve, 1));
+		}
+	};
+
+	it('is not uploaded when its nodes are dropped meanwhile, also when they are asked for again', async () => {
+		const original = globalThis.Image;
+		const decodes = decodedByHand();
+		try {
+			for (const layout of [LAYOUT.INTERLEAVED, LAYOUT.SEPARATE]) {
+				decodes.length = 0;
+				const textures = [];
+				const { mesh, context, instance, gl, errors, settled } = await setup({ layout });
+				gl.createTexture = () => {
+					textures.push({});
+					return textures.at(-1);
+				};
+				gl.deleteTexture = (texture) => textures.splice(textures.indexOf(texture), 1);
+				mesh.request(context, 1, instance);
+				await until(() => decodes.length === 1);
+				mesh.flush(context);
+				const done = settled(1);
+				mesh.request(context, 1, instance);
+				await until(() => decodes.length === 2);
+				decodes[0].resolve();
+				await new Promise((resolve) => setImmediate(resolve));
+				expect(textures.length, 'the load that was stopped').toBe(0);
+				decodes[1].resolve();
+				await done;
+				expect(mesh.status[1]).toBe(READY);
+				expect(textures).toEqual([mesh.texids[1]]);
+				mesh.flush(context);
+				expect(textures).toEqual([]);
+				expect(errors).toEqual([]);
+			}
+		} finally {
+			globalThis.Image = original;
+		}
+	});
+
+	it('reports nothing when the decoder fails after its nodes were dropped', async () => {
+		const original = globalThis.Image;
+		const decodes = decodedByHand();
+		try {
+			const { mesh, context, instance, errors, settled } = await setup();
+			mesh.request(context, 1, instance);
+			await until(() => decodes.length === 1);
+			mesh.flush(context);
+			const done = settled(1);
+			mesh.request(context, 1, instance);
+			await until(() => decodes.length === 2);
+			decodes[0].reject(new Error('detached'));
+			decodes[1].resolve();
+			await done;
+			expect(mesh.status[1]).toBe(READY);
+			expect(errors).toEqual([]);
+		} finally {
+			globalThis.Image = original;
+		}
+	});
+});
+
 describe('the failures of a node read with one request', () => {
 	/** A source.read that changes the bytes of the combined request of node `id` with `change(bytes, textureStart)`. */
 	const tamper = (id, change) => (mesh) => {
@@ -250,6 +325,34 @@ describe('the failures of a node read with one request', () => {
 		expect(mesh.textureLoads.size).toBe(0);
 		// the node costs MAX_RETRIES + 1 failed requests, not twice that
 		expect(failures.count).toBeLessThanOrEqual(4);
+	});
+
+	it('is given up also when every request fails with the same object', async () => {
+		const reason = new Error('stopped by the page');
+		for (const layout of [LAYOUT.INTERLEAVED, LAYOUT.SEPARATE]) {
+			const network = { down: false, count: 0 };
+			const { mesh, context, instance, errors, settled } = await setup({
+				layout,
+				fetch: async (url, init) => {
+					if (!network.down) return fetch(url, init);
+					// (a request that never ends, so that a viewer that tries for ever fails the test and does not hang it)
+					if (++network.count > 50) return new Promise(() => {});
+					throw reason;
+				},
+			});
+			network.down = true;
+			const done = settled(1);
+			mesh.request(context, 1, instance);
+			await done;
+			expect(errors, layout).toEqual([{ error: reason, node: 1 }]);
+			expect(mesh.status[1]).toBe(ABSENT);
+			expect(Number.isFinite(mesh.failedUntil[1])).toBe(true);
+			// one request for the node, made again twice; two requests, the parts of which share the two times
+			if (layout === LAYOUT.INTERLEAVED) expect(network.count).toBe(3);
+			else expect(network.count).toBeLessThanOrEqual(4);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(context.slots.used).toBe(0);
+		}
 	});
 
 	it('asks again for the payload only when the texture is there and the geometry failed', async () => {
