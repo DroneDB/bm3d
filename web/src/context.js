@@ -37,6 +37,7 @@ export class RequestSlots {
 		this.limits = limits;
 		this.used = 0;
 		this.waiting = [];
+		this.onFree = () => {}; // called when slots were given back and some are free
 	}
 
 	get limit() {
@@ -74,6 +75,7 @@ export class RequestSlots {
 
 	/** Gives `count` slots back (default one) and lets the requests that wait have them, the first to wait first. */
 	release(count = 1) {
+		if (count === 0) return;
 		this.used -= count;
 		while (this.waiting.length && this.used < this.limit) {
 			const waiter = this.waiting.shift();
@@ -81,6 +83,7 @@ export class RequestSlots {
 			this.used++;
 			waiter.resolve();
 		}
+		if (this.free > 0) this.onFree();
 	}
 }
 
@@ -127,6 +130,9 @@ export class GlContext {
 		this.pending = 0; // the nodes being loaded
 		this.limits = { openRequests: MAX_OPEN_REQUESTS, nodesPerUpdate: NODES_PER_UPDATE };
 		this.slots = new RequestSlots(this.limits);
+		this.slots.onFree = () => this.wakeRefused();
+		this.refused = new Set(); // the instances with a candidate that did not fit in the free slots
+		this.waking = false;
 		this.maxCacheSize = MAX_CACHE_SIZE;
 		this.targetError = TARGET_ERROR;
 		this.currentError = TARGET_ERROR;
@@ -139,20 +145,43 @@ export class GlContext {
 	 * nodes it wants and does not have), the one with the largest error first, dropping the nodes with the
 	 * smallest error to stay within the budget. A node is started when the requests it needs fit in the free
 	 * slots (see RequestSlots); one that does not fit waits, and no node with a smaller error goes before it.
+	 * The views whose nodes wait for slots are told when some are free (see wakeRefused).
 	 */
 	updateCache() {
 		const candidates = this.candidates.sort((a, b) => b.error - a.error);
 		this.candidates = [];
 		let started = 0;
-		for (const candidate of candidates) {
+		for (const [i, candidate] of candidates.entries()) {
 			const { mesh, id } = candidate;
 			if (started === this.limits.nodesPerUpdate) return;
 			if (mesh.status[id] !== 0) continue; // listed twice, or loaded since
 			if (!this.makeRoom(candidate)) return;
-			if (this.slots.free < mesh.requestCount(id)) return;
+			if (this.slots.free < mesh.requestCount(id)) {
+				for (const { instance } of candidates.slice(i)) this.refused.add(instance);
+				return;
+			}
 			mesh.request(this, id, candidate.instance);
 			started++;
 		}
+	}
+
+	/**
+	 * Tells the instances whose candidates waited for slots that some are free (onUpdate), so that a host that draws
+	 * when it is told to draws, and the candidates are listed again. A request that ends without a node arriving
+	 * (its node was dropped, or failed) frees a slot that nothing else would tell them of. They are told after
+	 * the code that gave the slot back has run: it may be in the middle of dropping the nodes of a model, and the host may
+	 * draw at once.
+	 */
+	wakeRefused() {
+		if (this.waking || this.refused.size === 0) return;
+		this.waking = true;
+		queueMicrotask(() => {
+			this.waking = false;
+			for (const instance of [...this.refused]) {
+				// not one that was closed meanwhile
+				if (this.refused.delete(instance) && instance.onUpdate) instance.onUpdate();
+			}
+		});
 	}
 
 	/**

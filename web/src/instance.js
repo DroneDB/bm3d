@@ -86,6 +86,7 @@ export class Instance {
 	close() {
 		const t = this;
 		if (!t.mesh) return;
+		t.context.refused.delete(t);
 		if (--t.mesh.users === 0) {
 			if (t.mesh.isReady) t.mesh.flush(t.context);
 			const index = t.context.meshes.indexOf(t.mesh);

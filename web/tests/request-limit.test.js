@@ -190,6 +190,80 @@ describe('the slots of a node are given back', () => {
 	});
 });
 
+describe('a view whose nodes wait for free requests', () => {
+	/** The test server's file, with every request held open, and `candidates` as a frame of a view lists them. */
+	async function full() {
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), serverOptions: { delay: 50 } });
+		const { context, mesh } = loaded;
+		const view = () => ({ updates: 0, onUpdate() { this.updates++; } });
+		const frame = (instance) => {
+			context.candidates = Array.from({ length: 10 }, (_, id) => id).filter((id) => mesh.status[id] === ABSENT).map((id) => ({ id, mesh, instance, error: 100 - id, frame: 0 }));
+			context.updateCache();
+		};
+		return { ...loaded, view, frame };
+	}
+	/** Until the requests that were stopped are over (well before the server would have answered them). */
+	const aborts = () => sleep(20);
+
+	it('is told when the requests of nodes that were dropped have ended, so that it asks again', async () => {
+		const { context, mesh, view, frame, server } = await full();
+		const instance = view();
+		frame(instance);
+		expect(context.slots.used).toBe(6);
+		mesh.flush(context);
+		// the requests are stopped but are not over: they count until they are
+		expect(context.slots.used).toBe(6);
+		frame(instance);
+		expect(context.pending).toBe(0);
+		expect(instance.updates).toBe(0);
+		await aborts();
+		expect(instance.updates).toBe(1);
+		frame(instance);
+		expect(context.pending).toBe(6);
+		mesh.flush(context);
+		await aborts();
+		expect(context.slots.used).toBe(0);
+		expect(server.traffic.maxOpen).toBeLessThanOrEqual(6);
+	});
+
+	it('is told when it is not the view whose nodes were dropped, and not when it was closed or nothing of it waits', async () => {
+		const { context, mesh, view, frame } = await full();
+		const [dropped, waits, closed, idle] = [view(), view(), view(), view()];
+		frame(dropped);
+		frame(waits);
+		frame(closed);
+		context.refused.delete(closed); // as Instance.close does
+		mesh.flush(context);
+		expect(waits.updates).toBe(0); // never from inside flush
+		await aborts();
+		expect([waits.updates, closed.updates, idle.updates]).toEqual([1, 0, 0]);
+		expect(context.refused.size).toBe(0);
+	});
+
+	it('is told when the requests before its own have failed', async () => {
+		const network = { down: false };
+		const loaded = await setupMesh({
+			bytes: wideModel(30, LAYOUT.INTERLEAVED),
+			fetch: async (url, init) => {
+				if (network.down) throw new TypeError('network down');
+				return fetch(url, init);
+			},
+		});
+		const { context, mesh, errors } = loaded;
+		const instance = { updates: 0, onUpdate() { this.updates++; } };
+		network.down = true;
+		for (const ids of [[0, 1, 2, 3, 4, 5], [6]]) {
+			context.candidates = ids.map((id) => ({ id, mesh, instance, error: 100 - id, frame: 0 }));
+			context.updateCache();
+		}
+		expect(context.pending).toBe(6);
+		await sleep(10);
+		expect(errors.length).toBe(6);
+		expect(instance.updates).toBe(1);
+		expect(context.slots.used).toBe(0);
+	});
+});
+
 describe('RequestSlots', () => {
 	const limits = (openRequests) => ({ openRequests, nodesPerUpdate: 6 });
 

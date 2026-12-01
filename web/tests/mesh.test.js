@@ -294,6 +294,8 @@ describe('files written by bm3d 1.0.0 to 1.1.3 (the fixtures of those versions)'
 });
 
 describe('the cache rule', () => {
+	const instance = {};
+
 	/** A mesh that only records what is asked of it. */
 	function stubMesh(status, errors, requests = []) {
 		const log = [];
@@ -324,7 +326,7 @@ describe('the cache rule', () => {
 		context.meshes.push(mesh);
 		context.maxCacheSize = 250;
 		context.cacheSize = 300;
-		context.candidates = [{ id: 3, mesh, error: 2, frame: 0 }, { id: 4, mesh, error: 9, frame: 0 }];
+		context.candidates = [{ id: 3, mesh, instance, error: 2, frame: 0 }, { id: 4, mesh, instance, error: 9, frame: 0 }];
 		context.updateCache();
 		expect(mesh.log).toEqual(['release 1', 'request 4']);
 		expect(context.candidates).toEqual([]);
@@ -336,7 +338,7 @@ describe('the cache rule', () => {
 		context.meshes.push(mesh);
 		context.maxCacheSize = 50;
 		context.cacheSize = 100;
-		context.candidates = [{ id: 1, mesh, error: 2, frame: 0 }];
+		context.candidates = [{ id: 1, mesh, instance, error: 2, frame: 0 }];
 		context.updateCache();
 		expect(mesh.log).toEqual([]);
 	});
@@ -344,17 +346,17 @@ describe('the cache rule', () => {
 	it('starts as many nodes as the free requests allow, the largest error first', () => {
 		const context = new GlContext(fakeGl());
 		const mesh = stubMesh([0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]);
-		context.candidates = [3, 1, 7, 0, 5, 2, 6, 4].map((id) => ({ id, mesh, error: id, frame: 0 }));
+		context.candidates = [3, 1, 7, 0, 5, 2, 6, 4].map((id) => ({ id, mesh, instance, error: id, frame: 0 }));
 		context.updateCache();
 		expect(mesh.log).toEqual(['request 7', 'request 6', 'request 5', 'request 4', 'request 3', 'request 2']);
 		expect(context.slots.used).toBe(6);
 		// nothing more goes until a request ends
-		context.candidates = [{ id: 1, mesh, error: 1, frame: 0 }];
+		context.candidates = [{ id: 1, mesh, instance, error: 1, frame: 0 }];
 		mesh.log.length = 0;
 		context.updateCache();
 		expect(mesh.log).toEqual([]);
 		context.slots.release();
-		context.candidates = [{ id: 1, mesh, error: 1, frame: 0 }];
+		context.candidates = [{ id: 1, mesh, instance, error: 1, frame: 0 }];
 		context.updateCache();
 		expect(mesh.log).toEqual(['request 1']);
 	});
@@ -364,7 +366,7 @@ describe('the cache rule', () => {
 		context.limits.openRequests = 20;
 		context.limits.nodesPerUpdate = 3;
 		const mesh = stubMesh([0, 0, 0, 0, 0], [0, 0, 0, 0, 0]);
-		context.candidates = [0, 1, 2, 3, 4].map((id) => ({ id, mesh, error: 5 - id, frame: 0 }));
+		context.candidates = [0, 1, 2, 3, 4].map((id) => ({ id, mesh, instance, error: 5 - id, frame: 0 }));
 		context.updateCache();
 		expect(mesh.log).toEqual(['request 0', 'request 1', 'request 2']);
 	});
@@ -373,11 +375,11 @@ describe('the cache rule', () => {
 		const context = new GlContext(fakeGl());
 		const mesh = stubMesh([0, 0, 0], [0, 0, 0], [2, 2, 1]);
 		context.slots.used = 5; // one slot free
-		context.candidates = [{ id: 0, mesh, error: 9, frame: 0 }, { id: 2, mesh, error: 1, frame: 0 }];
+		context.candidates = [{ id: 0, mesh, instance, error: 9, frame: 0 }, { id: 2, mesh, instance, error: 1, frame: 0 }];
 		context.updateCache();
 		expect(mesh.log).toEqual([]);
 		context.slots.release(); // two free: the node of two requests goes, and the other has to wait again
-		context.candidates = [{ id: 0, mesh, error: 9, frame: 0 }, { id: 2, mesh, error: 1, frame: 0 }];
+		context.candidates = [{ id: 0, mesh, instance, error: 9, frame: 0 }, { id: 2, mesh, instance, error: 1, frame: 0 }];
 		context.updateCache();
 		expect(mesh.log).toEqual(['request 0']);
 		expect(context.slots.used).toBe(6);
@@ -386,7 +388,7 @@ describe('the cache rule', () => {
 	it('does not start a node that is not absent any more', () => {
 		const context = new GlContext(fakeGl());
 		const mesh = stubMesh([2, 0], [0, 0]);
-		context.candidates = [{ id: 0, mesh, error: 5, frame: 0 }, { id: 1, mesh, error: 1, frame: 0 }, { id: 1, mesh, error: 1, frame: 0 }];
+		context.candidates = [{ id: 0, mesh, instance, error: 5, frame: 0 }, { id: 1, mesh, instance, error: 1, frame: 0 }, { id: 1, mesh, instance, error: 1, frame: 0 }];
 		context.updateCache();
 		expect(mesh.log).toEqual(['request 1']);
 	});
