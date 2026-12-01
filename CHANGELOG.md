@@ -83,7 +83,7 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was me
 - **Packing a node takes the memory of the number of its charts.** The packer of VCGLib fills a grid of the
   container with zeros and marks the cells that the charts cover, up to 1.2 GB for each thread: the packer
   of the builder (`src/build/rect_packing`) keeps the spans that are taken of each band of rows that are alike,
-  and gives the same places (`OfficePlan` with 30 threads takes RSSOFFICE GiB instead of 5.6 GiB; 1.4 GiB with
+  and gives the same places (`OfficePlan` with 30 threads takes 1.8 GiB instead of 5.6 GiB; 1.4 GiB with
   1.2.0). And a node that repeats a texture of a few texels a million times keeps a few records and not one
   for each repeat: the tiles are asked of the cache once for the repeats that are alike.
 - **A thread sanitizer job in `sanitizers.yml`** runs the unit, integration, robustness and determinism
