@@ -18,6 +18,7 @@ for more details.
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
 #include "error.h"
 
@@ -37,6 +38,8 @@ void ScratchFile::create(const std::string &prefix) {
 void ScratchFile::reserve(uint64_t size) {
 	if(!file_.isOpen())
 		throw ScratchError("the scratch file is not open");
+	if(size > maxSize_)
+		throw ScratchError("the scratch file would be larger than the " + std::to_string(maxSize_) + " bytes it may take");
 	if(size > file_.size())
 		file_.resize(std::max(size, file_.size() + GrowthStep));
 }

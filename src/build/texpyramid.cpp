@@ -25,7 +25,7 @@ Image loadTexture(const LoadTexture &file, const ToneMap &toneMap) {
 	Image img = loadImage(file.filename, toneMap, error, ownAlpha ? ImageAlpha::Keep : ImageAlpha::Drop);
 	if(img.isNull())
 		throw bm3d::detail::Error("could not load texture: " + file.filename + ": " + error);
-	if(file.isCutout() && !ownAlpha) {
+	if(file.hasMask()) {
 		const Image mask = loadImage(file.alphaFilename, error, ImageAlpha::Keep);
 		if(mask.isNull())
 			throw bm3d::detail::Error("could not load the alpha texture: " + file.alphaFilename + ": " + error);
@@ -47,7 +47,7 @@ Tile Tile::of(Image image) {
 void TileRead::addTasks(std::vector<TaskHandle> &into) const {
 	std::set<const void *> seen;
 	for(const TileUse &use: uses)
-		if(!use.tile.pixels.isDone() && seen.insert(use.tile.pixels.identity()).second)
+		if((!use.tile.pixels.isDone() || use.tile.pixels.failed()) && seen.insert(use.tile.pixels.identity()).second)
 			into.push_back(use.tile.pixels);
 }
 
@@ -58,10 +58,14 @@ uint64_t TileRead::tileBytes() const {
 	return bytes;
 }
 
+void TileRead::drawInto(Image &image, int x, int y) const {
+	for(const TileUse &use: uses)
+		image.draw(x + use.x, y + use.y, use.tile.pixels.get(), use.sx, use.sy, use.w, use.h);
+}
+
 Image TileRead::compose() const {
 	Image image(width, height);
-	for(const TileUse &use: uses)
-		image.draw(use.x, use.y, use.tile.pixels.get(), use.sx, use.sy, use.w, use.h);
+	drawInto(image, 0, 0);
 	return image;
 }
 
@@ -90,7 +94,7 @@ void TexLevel::init(int t, TexAtlas* c, Image& texture, int _level = 0) {
 	}
 }
 
-TileRead TexLevel::plan(int rx, int ry, int rw, int rh) {
+TileRead TexLevel::plan(int rx, int ry, int rw, int rh, const ByteBudget::Hold &covered) {
 	int side = collection->side;
 
 	int sx = rx/side;
@@ -108,7 +112,7 @@ TileRead TexLevel::plan(int rx, int ry, int rw, int rh) {
 			TexAtlas::Index index(tex, level, id);
 
 			TileUse use;
-			use.tile = collection->getTile(index);
+			use.tile = collection->getTile(index, covered);
 
 			use.x = std::max(0, x*side - rx); //target
 			use.y = std::max(0, y*side - ry);
@@ -177,9 +181,9 @@ void TexPyramid::init(int tex, TexAtlas *c, Image &texture) {
 	levels[0].init(tex, collection, texture, 0);
 }
 
-TileRead TexPyramid::plan(int level, int x, int y, int w, int h) {
+TileRead TexPyramid::plan(int level, int x, int y, int w, int h, const ByteBudget::Hold &covered) {
 	if(level < 0 || level >= (int)levels.size()) return TileRead();
-	return levels[level].plan(x, y, w, h);
+	return levels[level].plan(x, y, w, h, covered);
 }
 
 Image TexPyramid::read(int level, int x, int y, int w, int h) {
@@ -224,74 +228,115 @@ void TexAtlas::addTextures(std::vector<Image>& textures) {
 	}
 }
 
-bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::WorkProgress *progress) {
-	//the size of each file, which is the work of reading it and tells how much memory its decoding takes; a
-	//file that cannot be measured is left for the reading to refuse
-	std::vector<uint64_t> bytes(textures.size(), 0);
-	uint64_t total = 0;
-	for(size_t i = 0; i < textures.size(); i++) {
+TexAtlas::TextureCost TexAtlas::costOf(const LoadTexture &texture) {
+	//a file that cannot be measured is left for the reading to refuse
+	const auto sizeOf = [](const std::string &filename) -> uint64_t {
 		std::error_code error;
-		const uint64_t size = std::filesystem::file_size(bm3d::detail::nativePath(textures[i].filename), error);
-		bytes[i] = error ? 0 : size;
-		total += bytes[i];
+		const uint64_t size = std::filesystem::file_size(bm3d::detail::nativePath(filename), error);
+		return error ? 0 : size;
+	};
+	TextureCost cost;
+	cost.file = sizeOf(texture.filename);
+	ImageCost image;
+	if(measureImage(texture.filename, image)) {
+		cost.pixels = image.pixels;
+		cost.decoding = image.decoding;
+		cost.samples = image.samples;
+	}
+	cost.decoding += cost.file;
+	if(texture.hasMask()) {
+		//the mask is decoded, pixels and all, when the pixels of the texture are there
+		ImageCost mask;
+		if(measureImage(texture.alphaFilename, mask))
+			cost.decoding = std::max(cost.decoding, sizeOf(texture.alphaFilename) + mask.pixels + mask.decoding);
+	}
+	return cost;
+}
+
+bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::WorkProgress *progress) {
+	std::vector<TextureCost> costs;
+	uint64_t total = 0;
+	for(const LoadTexture &texture: textures) {
+		costs.push_back(costOf(texture));
+		total += costs.back().file;
 	}
 	if(progress)
 		progress->expect(2 * total);
-	//the file whose reading is told next: each file is read twice (see below), so the count starts again
-	size_t told = 0;
-	const auto read = [&]() {
+	//the file whose reading is told next: each file is read twice, so the count starts again
+	size_t next = 0;
+	const std::function<void()> told = [&]() {
 		if(progress)
-			progress->advance(bytes[told]);
-		told++;
+			progress->advance(costs[next % costs.size()].file);
+		next++;
 	};
+	const ToneMap toneMap = ToneMap::stretch(countSamples(textures, costs, told));
+	decodeTextures(textures, costs, toneMap, told);
+	checkSpills();
+	return true;
+}
 
-	OrderedExecutor &pool = workers();
-
-	//The stretch of the samples wider than 8 bits: each file adds its samples on a thread of its own
-	//and the histograms are put together in the order of the files
+//The samples wider than 8 bits: each file that has some adds them on a thread of its own, and the
+//histograms are put together in the order of the files
+SampleHistogram TexAtlas::countSamples(const std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
+                                       const std::function<void()> &told) {
+	using Counted = std::shared_ptr<const SampleHistogram>;
 	SampleHistogram samples;
-	{
-		OrderedResults<SampleHistogram> counted(pool, [&](const SampleHistogram &one) {
-			samples.add(one);
-			read();
-		});
-		for(size_t i = 0; i < textures.size(); i++) {
-			//the file is in memory while its samples are counted
-			ByteBudget::Hold hold = memory().reserve(std::max<uint64_t>(bytes[i], 1));
+	OrderedResults<Counted> counted(workers(), [&](const Counted &one) {
+		if(one)
+			samples.add(*one);
+		told();
+	});
+	//a file is counted in two, so that one that fails half way adds nothing
+	const uint64_t histogram = SampleHistogram::kBytes;
+	for(size_t i = 0; i < textures.size(); i++) {
+		if(costs[i].samples == 0) {
+			counted.push(TaskResult<Counted>::ofValue(nullptr));
+		} else {
+			//the histograms wait for their turn, and are many when a model has many small textures
+			counted.makeRoom([&](uint64_t waiting) { return waiting + histogram <= memory().limit() / 4; });
+			const ByteBudget::Hold hold = memory().reserve(costs[i].file + costs[i].samples + 2 * histogram);
 			const std::string filename = textures[i].filename;
-			counted.push(pool.submit([filename, hold]() {
-				SampleHistogram one;
-				addWideSamples(filename, one);
+			counted.push(workers().submit([filename, hold]() -> Counted {
+				const auto one = std::make_shared<SampleHistogram>();
+				addWideSamples(filename, *one);
 				return one;
-			}));
-			counted.commitReady();
+			}), histogram);
 		}
-		counted.commitAll();
+		counted.commitReady();
 	}
-	const ToneMap toneMap = ToneMap::stretch(samples);
-	told = 0;
+	counted.commitAll();
+	return samples;
+}
 
-	//The textures are decoded on the threads and given to the pyramid in the order of the files, which
-	//is the order that decides what the cache spills. The textures that are being decoded or wait for
-	//their turn are held to what the build may keep in flight, and an eighth of the cache besides (a
-	//texture that is decoded adds its tiles to the cache, which its pixels then leave), and to half the cache
-	//at most (a thread of many does not make the decoding take the memory of the whole build); how much one takes is
-	//not known until it is decoded, so it is estimated from its file (an image takes at least
-	//four times its file), from the largest one decoded so far, and from the least a texture takes.
-	//the least a texture is taken to need before one has been decoded (a square of 4096 pixels)
-	const uint64_t kLeastTextureBytes = uint64_t(64) << 20;
-	const uint64_t inFlight = std::min(memory().limit() > std::numeric_limits<uint64_t>::max() - cache_max / 8
-	                                       ? std::numeric_limits<uint64_t>::max() : memory().limit() + cache_max / 8,
-	                                   cache_max / 2);
+//The textures are decoded on the threads and given to the pyramid in the order of the files, which is
+//the order that decides what the cache spills
+void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
+                              const ToneMap &toneMap, const std::function<void()> &told) {
+	//What one thread takes at most: the textures that are in the cache, up to its size, and the one it decodes,
+	//whose tiles then go to the cache while its pixels are still there
+	uint64_t serial = 0, cached = 0, largest = 0;
+	for(const TextureCost &cost: costs) {
+		const uint64_t before = cached;
+		cached = std::min(cached + cost.pixels, cache_max);
+		serial = std::max(serial, std::max(before + cost.decoding, cached) + cost.pixels);
+		largest = std::max(largest, cost.pixels);
+	}
+	//An eighth more, and the limit of the budget, of which the tiles that are spilled meanwhile have a share
+	//(what the threads are encoding and as much again waits for them): the tiles are small, and the textures
+	//are what the threads would otherwise wait for
+	const uint64_t budgetLimit = memory().limit();
+	const uint64_t spillLimit = std::min(budgetLimit, uint64_t(2 * workers().threads()) * sampleBytes(side, side, sizeof(uint32_t)));
+	const ByteBudget::Lowered lowered(memory(), std::min(spillLimit, budgetLimit / 2));
+	readingLimit = serial + serial / 8;
+	if(budgetLimit < std::numeric_limits<uint64_t>::max() - readingLimit)
+		readingLimit += budgetLimit - memory().limit();
+	//what the decoders hold besides the pixels
+	ByteBudget decoders(workers(), std::numeric_limits<uint64_t>::max());
+
 	pyramids.resize(textures.size());
-	std::vector<uint64_t> estimates(textures.size(), 0);
-	uint64_t waiting = 0;
-	uint64_t largest = 0;
 	size_t committed = 0;
-	OrderedResults<Image> decoded(pool, [&](const Image &decodedImage) {
+	OrderedResults<Image> decoded(workers(), [&](const Image &decodedImage) {
 		const size_t i = committed++;
-		waiting -= estimates[i];
-		largest = std::max(largest, decodedImage.byteCount());
 		//the kd-tree weighs each triangle by the texels it covers, from these sizes: left at 0 every
 		//triangle weighs nothing and the nodes are cut by triangle count alone, however much texture
 		//they hold
@@ -299,30 +344,54 @@ bool TexAtlas::addTextures(std::vector<LoadTexture> &textures, bm3d::detail::Wor
 		textures[i].height = uint32_t(decodedImage.height());
 		Image image = decodedImage;
 		pyramids[i].init(int(i), this, image);
-		read();
+		told();
 	});
 	for(size_t i = 0; i < textures.size(); i++) {
-		const uint64_t estimate = std::max(std::max(bytes[i] * 4, largest), kLeastTextureBytes);
-		while(decoded.pending() > 0 && waiting + estimate > inFlight)
-			decoded.commitOne();
-		estimates[i] = estimate;
-		waiting += estimate;
+		const uint64_t bytes = costs[i].pixels + costs[i].decoding;
+		//what the cache, the textures in flight and their decoders take, and what the cache grows by when
+		//the next one gives it its tiles
+		const auto taken = [&](uint64_t waiting) {
+			const uint64_t growth = std::min(largest, cache_max - std::min(cache_size, cache_max));
+			return cache_size + growth + waiting + decoders.inUse();
+		};
+		decoded.makeRoom([&](uint64_t waiting) {
+			return bytes <= readingLimit && taken(waiting) <= readingLimit - bytes;
+		});
+		readingPeak = std::max(readingPeak, taken(decoded.bytes()) + bytes);
+		const ByteBudget::Hold hold = decoders.reserve(costs[i].decoding);
 		const LoadTexture file = textures[i];
-		decoded.push(pool.submit([file, toneMap]() { return loadTexture(file, toneMap); }));
+		decoded.push(workers().submit([file, toneMap, hold]() { return loadTexture(file, toneMap); }), costs[i].pixels);
 		decoded.commitReady();
 	}
 	decoded.commitAll();
-	return true;
 }
 
-TileRead TexAtlas::plan(int tex, int level, int x, int y, int w, int h) {
+TileRead TexAtlas::plan(int tex, int level, int x, int y, int w, int h, const ByteBudget::Hold &covered) {
 	if(tex < 0 || tex >= (int)pyramids.size()) return TileRead();
-	return pyramids[tex].plan(level, x, y, w, h);
+	return pyramids[tex].plan(level, x, y, w, h, covered);
 }
 
 Image TexAtlas::read(int tex, int level, int x, int y, int w, int h) {
 	if(tex < 0 || tex >= (int)pyramids.size()) return Image();
 	return pyramids[tex].read(level, x, y, w, h);
+}
+
+TexAtlas::Index TexAtlas::tileIndex(int tex, int level, int x, int y) const {
+	const int tilesAcross = (width(tex, level) - 1) / side + 1;
+	return Index(tex, level, x / side + y / side * tilesAcross);
+}
+
+uint64_t TexAtlas::tileBytes(int tex, int level, int x, int y) const {
+	const int w = std::min(side, width(tex, level) - x / side * side);
+	const int h = std::min(side, height(tex, level) - y / side * side);
+	return sampleBytes(uint64_t(std::max(0, w)), uint64_t(std::max(0, h)), sizeof(uint32_t));
+}
+
+void TexAtlas::checkSpills() {
+	if(!lastSpill_.isValid())
+		return;
+	workers().wait(lastSpill_);
+	lastSpill_.get();
 }
 
 void TexAtlas::waitFor(const TileRead &read) {
@@ -352,7 +421,7 @@ void TexAtlas::addTile(Index index, Tile tile) {
 	pruneCacheLocked();
 }
 
-Tile TexAtlas::getTile(Index index) {
+Tile TexAtlas::getTile(Index index, const ByteBudget::Hold &covered) {
 	const auto it = ram.find(index);
 	if(it != ram.end()) {
 		//mark most-recently-used
@@ -365,16 +434,16 @@ Tile TexAtlas::getTile(Index index) {
 	const auto dt = disk.find(index);
 	if(dt == disk.end())
 		throw bm3d::detail::Error("unespected missing image in disk and ram");
-	Tile tile = readBack(dt->second);
+	Tile tile = readBack(dt->second, covered);
 	addTile(index, tile);
 	return tile;
 }
 
-Tile TexAtlas::readBack(const DiskData &spilled) {
+Tile TexAtlas::readBack(const DiskData &spilled, const ByteBudget::Hold &covered) {
 	Tile tile;
 	tile.width = int(spilled.w);
 	tile.height = int(spilled.h);
-	const ByteBudget::Hold hold = memory().reserve(tile.bytes());
+	const ByteBudget::Hold hold = covered ? covered : memory().reserve(tile.bytes());
 	ScratchFile *file = &storage;
 	std::mutex *lock = &storage_lock;
 	BuildProfile *profiling = profile;
@@ -410,19 +479,30 @@ TaskResult<TexAtlas::SpilledTile> TexAtlas::spill(const Tile &tile) {
 	BuildProfile *profiling = profile;
 	const int jpegQuality = quality;
 	const TaskResult<Image> pixels = tile.pixels;
-	return workers().submit([=]() -> SpilledTile {
+	const TaskResult<EncodedTile> encoded = workers().submit([=]() -> EncodedTile {
 		(void)hold;
 		ProfileScope spilling(profiling, ProfilePhase::TileSpill);
 		const Image &image = pixels.get();
-		SpilledTile spilledTile;
-		spilledTile.lossless = !image.isOpaque();
-		const std::vector<unsigned char> bytes = spilledTile.lossless ? WebpEncoder::lossless().encode(image)
-		                                                              : JpegEncoder(jpegQuality).encode(image);
-		std::lock_guard<std::mutex> locker(*lock);
-		spilledTile.offset = file->append(bytes.data(), bytes.size());
-		spilledTile.size = bytes.size();
-		return spilledTile;
+		EncodedTile made;
+		made.lossless = !image.isOpaque();
+		made.bytes = made.lossless ? WebpEncoder::lossless().encode(image) : JpegEncoder(jpegQuality).encode(image);
+		return made;
 	}, {pixels});
+	//The tiles are encoded in whatever order the threads get to them and written in the order they were
+	//spilled in, each after the one before: when the file takes no more, the tiles that are not written are the
+	//same whatever the number of threads, and all have the failure of the first
+	lastSpill_ = workers().submit([=]() -> SpilledTile {
+		(void)hold;
+		ProfileScope spilling(profiling, ProfilePhase::TileSpill);
+		const EncodedTile &made = encoded.get();
+		SpilledTile spilledTile;
+		spilledTile.lossless = made.lossless;
+		spilledTile.size = made.bytes.size();
+		std::lock_guard<std::mutex> locker(*lock);
+		spilledTile.offset = file->append(made.bytes.data(), made.bytes.size());
+		return spilledTile;
+	}, {lastSpill_, encoded});
+	return lastSpill_;
 }
 
 Tile TexAtlas::makeTile(TileRead read, int tileWidth, int tileHeight, std::function<Image(const Image &)> make) {

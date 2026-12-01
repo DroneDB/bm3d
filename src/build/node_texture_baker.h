@@ -36,13 +36,14 @@ struct NodeTexture {
 
 struct TexturePlan;
 
-//The tiles that a plan reads, as the cache gave them: in the order of the reads, with the tasks that
-//still make them and the memory that making the texture takes
-struct TextureTiles {
-	std::vector<TileRead> reads;
-	std::vector<TaskHandle> tasks;
-	uint64_t pinnedBytes = 0;   //the tiles, each counted once
-	uint64_t workingBytes = 0;  //the tiles, the node texture and the rectangles it is drawn from
+class NodeCanvas;
+
+//The texture of a node that is being drawn: the task that ends when its texels are there, the canvas it
+//draws on, and the memory of the canvas, which whoever finishes the texture holds until it has
+struct TextureDrawing {
+	std::shared_ptr<NodeCanvas> canvas;
+	TaskHandle drawn; //not valid when the texture reads nothing of the pyramid
+	ByteBudget::Hold hold;
 };
 
 //Makes the texture of a node out of the pyramid of the model's textures: the pieces of texture its
@@ -93,20 +94,24 @@ public:
 	//TexturePackingError when the pieces do not fit in a texture of 16K a side.
 	NodeTexture bake(TMesh &mesh, int level, bool simplified);
 
+	//The nodes of the level are made. Throws what went wrong with the first tile of the pyramid that could
+	//not be written to the scratch file, whether a node read it back or not.
+	void endLevel();
+
 	//bake() in the stages that the threads of a build share, which the stages of a node follow in order:
 	//1. plan, on any thread, from the mesh of the node: the charts, how they are cut and packed, and what they
 	//   read of the pyramid. Warnings (see Logger) go to `warnings`. Throws TexturePackingError.
 	std::shared_ptr<const TexturePlan> plan(TMesh &mesh, int level, bool simplified, const Logger &warnings) const;
-	//2. touch, on the thread that builds: asks the pyramid for the tiles the plan reads, in the order
-	//   it reads them, which is what decides the tiles the cache keeps and the ones it spills. Gives
-	//   the tiles, and the tasks that make some of them.
-	TextureTiles touch(const TexturePlan &plan);
-	//3. compose, on any thread, when the tasks of `tiles` are done (see waitFor): changes the texture
-	//   coordinates of the mesh to point into the texture, which it makes and returns. Lets go of the
-	//   tiles as it draws them.
-	NodeTexture compose(TMesh &mesh, const TexturePlan &plan, TextureTiles &tiles) const;
-	//Waits for the tasks that make the tiles, running the tasks that are ready meanwhile
-	void waitFor(const TextureTiles &tiles);
+	//2. draw, on the thread that builds: asks the pyramid for the tiles the plan reads, in the order
+	//   it reads them, which is what decides the tiles the cache keeps and the ones it spills, and
+	//   starts the tasks that draw them. The tiles are asked for in parts of as much as a thread may
+	//   hold (at least one tile), the memory of each being reserved before its tiles are asked for and
+	//   given back when they are drawn: a node of small charts all over the textures does not keep all
+	//   the tiles it reads, which may be more than the cache does.
+	TextureDrawing draw(const std::shared_ptr<const TexturePlan> &plan);
+	//3. finish, on any thread, when the task of the drawing is done: changes the texture coordinates of
+	//   the mesh to point into the texture, which it returns
+	NodeTexture finish(TMesh &mesh, TextureDrawing &drawing) const;
 
 	//The number of levels, from the finest, that keep the triangles and only halve their texture,
 	//for a model whose texture has `texelsPerTriangle` texels for each triangle (the median)

@@ -115,7 +115,10 @@ target_link_libraries(bm3d_unit_tests PRIVATE bm3d_corto bm3d_vcg)
 # what is allocated, and to make an allocation fail
 bm3d_add_tests(bm3d_memory_tests unit
     memory/allocation_failure_test.cpp
-    memory/allocations.cpp)
+    memory/allocations.cpp
+    memory/node_drawing_memory_test.cpp
+    memory/texture_reading_memory_test.cpp)
+target_link_libraries(bm3d_memory_tests PRIVATE bm3d_vcg)
 
 bm3d_add_tests(bm3d_integration_tests integration
     integration/build_failure_test.cpp

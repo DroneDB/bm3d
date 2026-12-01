@@ -49,7 +49,7 @@ HierarchyBuilder::Settings hierarchySettings(const BuildSettings &settings, cons
 ModelBuilder::ModelBuilder(const BuildSettings &settings, int threads, const VertexLayout &layout,
                            ColorSource colors, const std::string &scratchDir, const Logger &logger,
                            WorkProgress *progress, BuildProfile *profile):
-	settings_(settings), layout_(layout), workers_(threads), encoder_(settings.textureQuality),
+	settings_(settings), layout_(layout), workers_(threads, settings.threadMemory), encoder_(settings.textureQuality),
 	dag_(layout, cacheName(scratchDir, "cache_chunks")),
 	store_(cacheName(scratchDir, "cache_tex")),
 	baker_(layout.texCoords ? makeBaker(settings, scratchDir, logger, profile, workers_) : nullptr),

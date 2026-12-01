@@ -19,6 +19,7 @@ for more details.
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "mappedfile.h"
@@ -33,6 +34,8 @@ public:
 	//creates the file next to prefix; an absolute prefix is used as it is
 	void create(const std::string &prefix);
 	bool isOpen() const { return file_.isOpen(); }
+	//the most bytes that may be written to it: one more is a failure, as on a disk that is full
+	void setMaxSize(uint64_t bytes) { maxSize_ = bytes; }
 
 	//number of bytes written so far
 	uint64_t size() const { return size_; }
@@ -48,6 +51,7 @@ private:
 
 	MappedFile file_;
 	uint64_t size_ = 0;
+	uint64_t maxSize_ = std::numeric_limits<uint64_t>::max();
 };
 
 } //namespace

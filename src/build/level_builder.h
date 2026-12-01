@@ -52,7 +52,7 @@ enum class NodeStage { Prepare, Compose };
 //change what the next ones read run on the calling thread, in the order of the nodes, which is the
 //order of the build with one thread: the triangles of a node are copied out of the kd-tree, the node is
 //split along its seams and its texture planned (on a thread); the tiles of the texture are asked of
-//the cache (calling thread); the texture is drawn, the node serialized and simplified and the texture
+//the cache (calling thread) and drawn (on a thread); the node is serialized and simplified and the texture
 //encoded (on a thread); and the node is put in the graph, the texture in the store and the triangles in
 //the stream (calling thread). The file is the same with any number of threads.
 class LevelBuilder {
@@ -89,7 +89,7 @@ private:
 
 	Job startNode(const Level &level, unsigned block);
 	std::shared_ptr<PlannedNode> prepareTexturedNode(const Level &level, std::vector<Triangle> &triangles, unsigned block, const Logger &warnings);
-	NodeProduct composeTexturedNode(PlannedNode &planned, TextureTiles &tiles, unsigned block, const Logger &warnings);
+	NodeProduct composeTexturedNode(PlannedNode &planned, TextureDrawing &drawing, unsigned block, const Logger &warnings);
 	NodeProduct makePlainNode(KDTreeSoup &input, std::vector<Triangle> &triangles, unsigned block, const Logger &warnings);
 	//Asks the cache for the tiles of the texture of a node and starts the task that makes the node; false
 	//when that fails, the failure being the node's

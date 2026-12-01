@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -81,7 +82,8 @@ struct Model {
     }
 
     // Builds the model on `threads` threads, `probe` called at the start of each stage of each node
-    Outcome build(int threads, const LevelBuilder::StageProbe& probe) const {
+    Outcome build(int threads, const LevelBuilder::StageProbe& probe,
+                  uint64_t threadMemory = BuildWorkers::kBytesPerThread) const {
         Outcome outcome;
         std::mutex mutex;
         const Logger logger = [&](const std::string& message) {
@@ -91,6 +93,7 @@ struct Model {
         };
         BuildSettings settings;
         settings.nodeFaces = kNodeFaces;
+        settings.threadMemory = threadMemory;
         const std::string scratch = pathToUtf8(dir.makeDir("scratch" + std::to_string(threads)));
         StreamSoup stream(scratch + "/stream");
         stream.setMaxMemory(settings.buildMemory());
@@ -255,13 +258,45 @@ TEST_P(LevelBuilderOrder, everyThreadIsStoppedWhenTheBuildEndsWhetherItSucceedsO
     (void)before;
 }
 
-TEST_P(LevelBuilderOrder, theMemoryTheWorkInFlightHoldsStaysWithinTheBudget) {
-    const Model model(GetParam());
-    Script script;
-    const Outcome outcome = model.build(4, script.probe());
-    ASSERT_EQ(outcome.error, "");
-    EXPECT_GT(outcome.budgetLimit, 0u);
-    EXPECT_LE(outcome.budgetPeak, outcome.budgetLimit);
+TEST(LevelBuilderMemory, theWorkInFlightIsHeldToTheBudget) {
+    const Model model(Model::Textured);
+    const LevelBuilder::StageProbe nothing = [](unsigned, NodeStage, const Logger&) {};
+    constexpr int kThreads = 8;
+    // what one node takes at most: with one thread there is never more than one
+    const Outcome alone = model.build(1, nothing);
+    ASSERT_EQ(alone.error, "");
+    ASSERT_GT(alone.budgetPeak, 0u);
+    const uint64_t limit = alone.budgetPeak / 2;
+
+    // Without a limit the nodes of a level come up to their last stage together: the first wait there, with
+    // what they hold, for the ones behind them (not on the calling thread, which is the one that brings them)
+    const std::thread::id caller = std::this_thread::get_id();
+    constexpr int kTogether = 5;
+    std::mutex mutex;
+    std::condition_variable changed;
+    int waiting = 0;
+    const LevelBuilder::StageProbe together = [&](unsigned, NodeStage stage, const Logger&) {
+        if (stage != NodeStage::Compose || std::this_thread::get_id() == caller)
+            return;
+        std::unique_lock<std::mutex> lock(mutex);
+        waiting++;
+        changed.notify_all();
+        EXPECT_TRUE(changed.wait_for(lock, std::chrono::seconds(20), [&] { return waiting >= kTogether; }));
+    };
+    const Outcome unbounded = model.build(kThreads, together, uint64_t(1) << 40);
+    ASSERT_EQ(unbounded.error, "");
+    EXPECT_GT(unbounded.budgetPeak, limit + alone.budgetPeak) << "nodes enough in flight for the limit to hold some back";
+
+    const LevelBuilder::StageProbe slow = [](unsigned, NodeStage stage, const Logger&) {
+        if (stage == NodeStage::Compose)
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    };
+    const Outcome bounded = model.build(kThreads, slow, limit / kThreads);
+    ASSERT_EQ(bounded.error, "");
+    EXPECT_LE(bounded.budgetLimit, limit);
+    EXPECT_GT(bounded.budgetPeak, 0u);
+    // what is reserved while a node is prepared may come on top of it (see ByteBudget::Own)
+    EXPECT_LE(bounded.budgetPeak, limit + alone.budgetPeak);
 }
 
 TEST(LevelBuilderOrder, aBuildWithOneThreadStartsNoThread) {

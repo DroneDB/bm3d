@@ -2,6 +2,7 @@
 #define TEXPYRAMID_H
 
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -50,11 +51,15 @@ public:
 	int height = 0;
 	std::vector<TileUse> uses;
 
-	//Adds the tasks that make the tiles to `into`
+	//Adds the tasks that make the tiles to `into`: those that are not done, and those that failed, so that
+	//a task that reads the tiles ends with the first failure of them whether it was there already or not
 	void addTasks(std::vector<TaskHandle> &into) const;
 	//The bytes of the tiles it reads, each counted every time
 	uint64_t tileBytes() const;
-	//The rectangle, from tiles that are all done
+	//Draws the rectangle, from tiles that are all done, with its corner at (x, y) of the image; what
+	//falls outside of the image is dropped
+	void drawInto(Image &image, int x, int y) const;
+	//The rectangle as an image of its own
 	Image compose() const;
 };
 
@@ -70,8 +75,9 @@ public:
 	//Makes this level of texture `tex` from its image and gives the tiles to the cache
 	void init(int tex, TexAtlas *c, Image& texture, int _level);
 	//The tiles the rectangle reads, which it asks of the cache in the order it needs them (this
-	//changes what the cache holds: the thread that builds does it), and a prune of the cache after
-	TileRead plan(int x, int y, int w, int h);
+	//changes what the cache holds: the thread that builds does it), and a prune of the cache after.
+	//covered: see TexAtlas::getTile
+	TileRead plan(int x, int y, int w, int h, const ByteBudget::Hold &covered = ByteBudget::Hold());
 	//The rectangle, when the tiles are made: plan() and then waiting for the tiles
 	Image read(int x, int y, int w, int h);
 	//this level, scale times the size of parent
@@ -86,7 +92,7 @@ public:
 	std::vector<TexLevel> levels;
 
 	void init(int tex, TexAtlas *c, Image &texture);
-	TileRead plan(int level, int x, int y, int w, int h);
+	TileRead plan(int level, int x, int y, int w, int h, const ByteBudget::Hold &covered = ByteBudget::Hold());
 	Image read(int level, int x, int y, int w, int h);
 	void buildLevel(int level, float scale);
 };
@@ -99,6 +105,16 @@ public:
 //smaller) run on the executor; a tile asked for before they end is waited for by the tasks that
 //need it, not by the cache.
 class TexAtlas {
+	//What reading a texture takes: its file (which is the work of reading it, and is mapped meanwhile), its
+	//pixels, and what is kept besides them while they are decoded and while its samples are counted
+	struct TextureCost {
+		uint64_t file = 0;
+		uint64_t pixels = 0;
+		uint64_t decoding = 0;
+		uint64_t samples = 0;
+	};
+	static TextureCost costOf(const LoadTexture &texture);
+
 	//what an atlas that was given no executor uses: first, so that they are the last to go, after the
 	//tiles whose tasks hold the budget
 	std::unique_ptr<OrderedExecutor> ownExecutor_;
@@ -168,9 +184,12 @@ public:
 	//stretch of them all, so that the pieces of the model in different textures get the same
 	//brightness for the same value.
 	//progress, when not null, is told the bytes of the texture files, which each one is read twice
-	//for: once for the stretch and once for the pyramid
+	//for: once for the stretch and once for the pyramid.
+	//The textures are read on several threads, and what that takes is at most an eighth more than it does with
+	//one (the cache and the texture that is decoded), and the limit of the budget: the size of each is told
+	//by its header before it is read. One is read in any case.
 	bool addTextures(std::vector<LoadTexture> &filenames, bm3d::detail::WorkProgress *progress = nullptr);
-	TileRead plan(int tex, int level, int x, int y, int w, int h);
+	TileRead plan(int tex, int level, int x, int y, int w, int h, const ByteBudget::Hold &covered = ByteBudget::Hold());
 	Image read(int tex, int level, int x, int y, int w, int h);
 	//every texture at this level, scale times the size of the level below
 	void buildLevel(int level, float scale);
@@ -185,18 +204,27 @@ public:
 		if(level < 0 || level >= (int)pyramids[tex].levels.size()) return 1;
 		return pyramids[tex].levels[level].height; 
 	}
+	//The tile that has the texel (x, y) of a level of a texture, and its bytes; the cache is not asked for it
+	Index tileIndex(int tex, int level, int x, int y) const;
+	uint64_t tileBytes(int tex, int level, int x, int y) const;
 	void flush(int level);
 	void pruneCache();
 	void addImg(Index index, Image img);
 	//Puts a tile in the cache, as the most recently used, and spills what does not fit
 	void addTile(Index index, Tile tile);
 	//The tile, asked for: as the most recently used when it is in memory, read back from the scratch
-	//file when it was spilled (the bytes that were written, not the pixels it had before)
-	Tile getTile(Index index);
+	//file when it was spilled (the bytes that were written, not the pixels it had before). covered: what
+	//the caller reserved of the budget for the tiles it reads, which a tile that is read back holds;
+	//without it the tile is reserved for here
+	Tile getTile(Index index, const ByteBudget::Hold &covered = ByteBudget::Hold());
 	//A tile of tileWidth x tileHeight pixels made by a task from the rectangle `read`: make(image) is
 	//run when the tiles of the rectangle are made. The task holds the bytes it needs meanwhile.
 	Tile makeTile(TileRead read, int tileWidth, int tileHeight, std::function<Image(const Image &)> make);
 
+	//Waits for the tiles that were spilled so far to be written, and throws what went wrong with the first
+	//that was not: a tile that nothing reads back says nothing otherwise. The tiles are written in the
+	//order they were spilled in, so that it is the same one whatever the number of threads.
+	void checkSpills();
 	//Waits for the tasks that make the tiles of the rectangle, running the ones that are ready meanwhile
 	void waitFor(const TileRead &read);
 
@@ -214,14 +242,31 @@ public:
 	//Spilling and reading back run on several threads, and the file takes one at a time
 	std::mutex storage_lock;
 
+	//While the textures are decoded (see addTextures), the bytes that may be taken and the most that the
+	//cache, the textures in flight and their decoders took
+	uint64_t readingLimit = 0;
+	uint64_t readingPeak = 0;
+
 	OrderedExecutor &workers();
 	ByteBudget &memory();
 
 private:
+	//A tile as the bytes that are written to the scratch file
+	struct EncodedTile {
+		std::vector<unsigned char> bytes;
+		bool lossless = false;
+	};
+
+	SampleHistogram countSamples(const std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
+	                             const std::function<void()> &told);
+	void decodeTextures(std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
+	                    const ToneMap &toneMap, const std::function<void()> &told);
 	void pruneCacheLocked();
 	TaskResult<SpilledTile> spill(const Tile &tile);
-	Tile readBack(const DiskData &spilled);
+	Tile readBack(const DiskData &spilled, const ByteBudget::Hold &covered);
 
+	//the task that writes the last tile spilled: each waits for the one before
+	TaskResult<SpilledTile> lastSpill_;
 };
 
 } //namespace

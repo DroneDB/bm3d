@@ -10,6 +10,7 @@
 
 #include <cstdint>
 
+#include "build_workers.h"
 #include "../compress/compressor.h"
 
 namespace bm3d::detail {
@@ -20,6 +21,7 @@ struct BuildSettings {
 	int textureQuality = 90;        //WebP quality of the node textures
 	int maxNodeTextureSide = 1024;  //longest side of a node texture
 	int ramBufferMb = 16000;        //approximate RAM budget
+	uint64_t threadMemory = BuildWorkers::kBytesPerThread; //what each thread may hold on top of it
 	float scaling = 0.5f;           //simplification ratio per level
 	int skipLevels = -1;            //levels that keep the geometry and halve the texture (-1: as the texture needs)
 	float adaptive = 0.333f;        //kd-tree adaptive factor

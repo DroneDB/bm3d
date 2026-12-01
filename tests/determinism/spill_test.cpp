@@ -8,6 +8,7 @@
 // the node is saved (the memory of the chunks is a few hundred bytes here) is read again for the thread
 // that compresses it.
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,33 @@ TEST(SpillDeterminism, nodesWhoseChunksAreNotMappedWhenTheyAreSavedAreTheSameOnE
     const std::string whole = hashOf(dir, "wave.obj", 16000, 1);
     for (int threads : kThreadCounts)
         EXPECT_EQ(hashOf(dir, "wave.obj", 1, threads), whole) << threads << " threads";
+}
+
+// A caller who throws while the levels are made leaves the nodes and the tiles that wait for one another: they
+// are let go of (the leak sanitizer sees what is not), and nothing of the build is left on the disk
+TEST(SpillDeterminism, aBuildThatSpillsAndIsStoppedByItsCallerLeavesNothingBehind) {
+    TempDir dir;
+    writeOpaqueGrid(dir);
+    for (int threads : {1, 2, 16}) {
+        for (double stopAt : {0.3, 0.5, 0.7}) {
+            BuildSettings settings;
+            settings.nodeFaces = 800;
+            settings.ramBufferMb = 4;
+            const fs::path folder = dir.makeDir("out-" + std::to_string(threads) + "-" + std::to_string(int(stopAt * 10)));
+            const BuildPipeline pipeline(settings, Logger());
+            try {
+                pipeline.build(pathToUtf8(dir.file("grid.obj")), pathToUtf8(folder / "out.bm3d"), threads, {},
+                               [&](const bm3d::BuildProgress& progress) {
+                                   if (progress.fraction >= stopAt)
+                                       throw std::runtime_error("stopped by the caller");
+                               });
+                ADD_FAILURE() << "the build ended";
+            } catch (const std::runtime_error& e) {
+                EXPECT_STREQ(e.what(), "stopped by the caller");
+            }
+            EXPECT_TRUE(fs::is_empty(folder)) << threads << " threads, at " << stopAt;
+        }
+    }
 }
 
 // Textures that cannot be decoded: the build ends with the first of them in the order of the materials,

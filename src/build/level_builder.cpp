@@ -151,6 +151,8 @@ void LevelBuilder::buildLevel(KDTreeSoup &input, StreamSoup &output, int level, 
 			commitFront();
 		}
 	}
+	if(textures_)
+		textures_->baker.endLevel();
 }
 
 uint32_t LevelBuilder::storeChunk(const std::vector<unsigned char> &serialized) {
@@ -229,14 +231,13 @@ bool LevelBuilder::askForTiles(Job &job) {
 	try {
 		//the cache is asked for the tiles of the node in the order of the nodes, which is what decides the
 		//tiles that stay in memory and the tiles that are spilled
-		TextureTiles tiles = textures_->baker.touch(*planned->plan);
-		const ByteBudget::Hold hold = workers_.budget.reserve(tiles.workingBytes);
-		const std::vector<TaskHandle> after = tiles.tasks;
+		TextureDrawing drawing = textures_->baker.draw(planned->plan);
+		const TaskHandle drawn = drawing.drawn;
 		const unsigned block = job.block;
 		const std::shared_ptr<NodeWarnings> warnings = job.warnings;
-		job.product = executor.submit([this, planned, tiles = std::move(tiles), hold, block, warnings]() mutable {
-			return composeTexturedNode(*planned, tiles, block, warnings->sink());
-		}, after);
+		job.product = executor.submit([this, planned, drawing = std::move(drawing), block, warnings]() mutable {
+			return composeTexturedNode(*planned, drawing, block, warnings->sink());
+		}, {drawn});
 	} catch(...) {
 		job.failure = std::current_exception();
 		return false;
@@ -286,7 +287,7 @@ LevelBuilder::NodeProduct LevelBuilder::makePlainNode(KDTreeSoup &input, std::ve
 	return product;
 }
 
-LevelBuilder::NodeProduct LevelBuilder::composeTexturedNode(PlannedNode &planned, TextureTiles &tiles, unsigned block,
+LevelBuilder::NodeProduct LevelBuilder::composeTexturedNode(PlannedNode &planned, TextureDrawing &drawing, unsigned block,
                                                             const Logger &warnings) {
 	probe(NodeStage::Compose, block, warnings);
 	NodeProduct product;
@@ -295,7 +296,9 @@ LevelBuilder::NodeProduct LevelBuilder::composeTexturedNode(PlannedNode &planned
 	TMesh &mesh = planned.mesh;
 	TMesh &tmp = planned.split; //this is needed saving a mesh with vertices on seams duplicated., and for node tex coordinates to be rearranged
 
-	const NodeTexture baked = textures_->baker.compose(tmp, *planned.plan, tiles);
+	const NodeTexture baked = textures_->baker.finish(tmp, drawing);
+	//the memory of the canvas is for the next nodes: this one only has its texture from here
+	drawing = TextureDrawing();
 	if(baked.image.isNull())
 		throw Error("could not create the texture of a node");
 

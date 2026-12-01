@@ -7,15 +7,21 @@
 // pixels the builder reads are the same whatever the number of threads that encode, decode and
 // make the levels smaller, and the build does not stop when one thread has to wait for work behind it.
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "build/build_workers.h"
 #include "build/texpyramid.h"
+#include "common/error.h"
 #include "common/ordered_executor.h"
 #include "io/image/image.h"
 #include "pictures.h"
@@ -58,10 +64,9 @@ Reads readSpilled(const Image& texture, int threads) {
     TexAtlas atlas;
     atlas.cache_max = 1;
     atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
-    OrderedExecutor executor(threads);
-    ByteBudget budget(executor, uint64_t(64) << 20);
-    atlas.executor = &executor;
-    atlas.budget = &budget;
+    BuildWorkers workers(threads);
+    atlas.executor = &workers.executor;
+    atlas.budget = &workers.budget;
     std::vector<Image> textures = {texture};
     atlas.addTextures(textures);
     EXPECT_TRUE(atlas.ram.empty()) << "every tile is spilled";
@@ -139,10 +144,9 @@ TEST(TextureSpill, aTileThatIsStillInMemoryIsReadAsItWasWhenItIsSpilledLater) {
         TexAtlas atlas;
         atlas.cache_max = uint64_t(4) * 1024 * 1024 * 3;  // three tiles
         atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
-        OrderedExecutor executor(threads);
-        ByteBudget budget(executor, uint64_t(64) << 20);
-        atlas.executor = &executor;
-        atlas.budget = &budget;
+        BuildWorkers workers(threads);
+        atlas.executor = &workers.executor;
+        atlas.budget = &workers.budget;
         std::vector<Image> textures = {texture};
         atlas.addTextures(textures);
         std::vector<uint32_t> all;
@@ -163,6 +167,115 @@ TEST(TextureSpill, aTileThatIsStillInMemoryIsReadAsItWasWhenItIsSpilledLater) {
             same += first[size_t(y) * 1300 + size_t(x)] == original[size_t(y) * kWidth + size_t(x)] ? 1 : 0;
     EXPECT_GT(same, 0u);
     EXPECT_LT(same, size_t(1300) * 1100);
+}
+
+// What a read of each tile of the spilled texture gave (the mean of its pixels, or what it threw) and what
+// the check of the spilled tiles says, when the scratch file takes no more than `maxSize` bytes
+std::vector<std::string> readsFromAFullDisk(const Image& texture, uint64_t maxSize, int threads, uint64_t* written = nullptr) {
+    TempDir dir;
+    TexAtlas atlas;
+    atlas.cache_max = 1;
+    atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
+    atlas.storage.setMaxSize(maxSize);
+    BuildWorkers workers(threads);
+    atlas.executor = &workers.executor;
+    atlas.budget = &workers.budget;
+    std::vector<Image> textures = {texture};
+    atlas.addTextures(textures);
+
+    std::vector<std::string> outcomes;
+    const auto note = [&](const std::function<std::string()>& what) {
+        try {
+            outcomes.push_back(what());
+        } catch (const ScratchError& e) {
+            outcomes.push_back(std::string("scratch error: ") + e.what());
+        }
+    };
+    for (int y = 0; y < kHeight; y += atlas.side)
+        for (int x = 0; x < kWidth; x += atlas.side)
+            note([&] {
+                uint64_t sum = 0;
+                for (uint32_t pixel : pixelsOf(atlas.read(0, 0, x, y, 100, 100)))
+                    sum += pixel & 0xffffff;
+                return std::to_string(sum);
+            });
+    note([&] {
+        atlas.checkSpills();
+        return std::string("every tile was written");
+    });
+    if (written)
+        *written = atlas.storage.size();
+    return outcomes;
+}
+
+TEST(TextureSpill, theTilesAFullDiskDoesNotTakeAreTheSameWhateverTheNumberOfThreads) {
+    // tiles that are small and tiles that are large as JPEG images: the order they would be written in, if it
+    // were the one the threads end them in, would be another
+    Image texture = picture(false);
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++)
+            if (((x / 1024) + (y / 1024)) % 2 == 0)
+                texture.scanLine(y)[x] = Image::rgb(10, 20, 30);
+    uint64_t whole = 0;
+    const std::vector<std::string> good = readsFromAFullDisk(texture, uint64_t(1) << 40, 1, &whole);
+    EXPECT_EQ(good.back(), "every tile was written");
+    for (uint64_t maxSize : {whole / 2, whole * 3 / 4, whole - 1}) {
+        const std::vector<std::string> serial = readsFromAFullDisk(texture, maxSize, 1);
+        EXPECT_EQ(serial.front(), good.front()) << "the first tile was written";
+        EXPECT_EQ(serial.back().compare(0, 14, "scratch error:"), 0) << serial.back();
+        for (int round = 0; round < 5; round++)
+            for (int threads : {2, 16})
+                EXPECT_EQ(readsFromAFullDisk(texture, maxSize, threads), serial) << threads << " threads, " << maxSize << " bytes";
+    }
+}
+
+TEST(TextureSpill, aTileThatCannotBeWrittenEndsTheReadingOfTheTexturesWhetherItIsReadBackOrNot) {
+    TempDir dir;
+    bm3dtest::writeBmp(dir.file("t.bmp"), bm3dtest::makeRaster(1500, 1500, 3, [](int band, int x, int y) { return double((x * 7 + y * 3 + band) % 256); }));
+    for (int threads : {1, 16}) {
+        TexAtlas atlas;
+        atlas.cache_max = 1;
+        atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles" + std::to_string(threads)));
+        atlas.storage.setMaxSize(10);
+        BuildWorkers workers(threads);
+        atlas.executor = &workers.executor;
+        atlas.budget = &workers.budget;
+        std::vector<LoadTexture> textures = {LoadTexture(bm3dtest::pathToUtf8(dir.file("t.bmp")))};
+        EXPECT_THROW(atlas.addTextures(textures), ScratchError) << threads << " threads";
+    }
+}
+
+TEST(TextureSpill, aReadOfTilesThatFailedEndsWithTheFirstOfThemThatItReads) {
+    // the tile that failed long ago and the one that has not failed yet: whoever waits for both gets the first
+    OrderedExecutor executor(2);
+    TileRead read;
+    read.width = read.height = 1;
+    std::atomic<bool> go{false};
+    const auto tileThatThrows = [&](const char* message, bool late) {
+        TileUse use;
+        use.tile.pixels = executor.submit([&go, message, late]() -> Image {
+            while (late && !go)
+                std::this_thread::yield();
+            throw std::runtime_error(message);
+        });
+        use.x = use.y = use.sx = use.sy = 0;
+        use.w = use.h = 1;
+        read.uses.push_back(use);
+    };
+    tileThatThrows("first", false);
+    executor.wait(read.uses[0].tile.pixels);
+    tileThatThrows("second", true);
+    std::vector<TaskHandle> after;
+    read.addTasks(after);
+    const auto reader = executor.submit([] { return 0; }, after);
+    go = true;
+    executor.wait(reader);
+    try {
+        reader.get();
+        FAIL() << "it ran";
+    } catch (const std::runtime_error& e) {
+        EXPECT_STREQ(e.what(), "first");
+    }
 }
 
 // Counts what a stage tells of its work

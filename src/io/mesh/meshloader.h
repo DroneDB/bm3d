@@ -40,6 +40,8 @@ public:
 	bool tiled = false;
 
 	bool isCutout() const { return !alphaFilename.empty(); }
+	//Whether the image that cuts it out is another file
+	bool hasMask() const { return isCutout() && alphaFilename != filename; }
 	bool operator==(const LoadTexture &other) const {
 		return filename == other.filename && alphaFilename == other.alphaFilename;
 	}
