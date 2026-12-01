@@ -20,8 +20,9 @@ namespace bm3d::detail {
 //Writes the finished graph to a .bm3d file: finds the roots, sets the coordinate step of the model
 //from the errors of the roots and of the leaves, compresses each node with corto, and hands the
 //nodes, the patches and the textures to the Bm3dWriter, which names the file only once it is complete.
-//The nodes are compressed on the threads of the build and written in the order of the graph, so the file
-//is the same with any number of threads.
+//The nodes are compressed on the threads of the build and written in the order of the graph, each followed
+//by its texture (a texture that several nodes use, by the first of them; the textures that no node uses, at
+//the end), so the file is the same with any number of threads.
 class ModelSaver {
 public:
 	ModelSaver(const CompressionSettings &compression, BuildWorkers &workers):

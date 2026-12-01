@@ -49,8 +49,8 @@ offset               what                                      written by a v1 w
 indexOffset          index: node table, patch table,           indexOffset = headerSize (rounded up to 8)
                      texture table (section 4)
 dataStart            node payloads, in node order, each        dataStart = indexOffset + indexLength
-                     starting on a multiple of 8               (a multiple of 8)
-                     texture payloads, in texture order, each
+                     starting on a multiple of 8, each         (a multiple of 8)
+                     followed by its texture payload, also
                      starting on a multiple of 8
 metadataOffset       metadata block (UTF-8 JSON)               the end of the last payload, rounded up to 8
 metadataOffset +
@@ -60,6 +60,16 @@ metadataLength       end of the file
 The sections do not overlap. A reader finds each of them from the header and does not assume that the
 layout above is the only one possible; the rules it MUST check are in section 11. A v1 writer always
 produces exactly this layout, with zero bytes in every gap, and no byte after the metadata block.
+
+**Where the textures are.** The writer of bm3d 1.4.0 and later puts the texture of a node right after
+the payload of the node, at the first multiple of 8 after the end of the payload, so that a client that
+needs both reads them with one range request. A texture that several nodes name (section 4.2) follows
+the first of them in the file, and a texture that no node names comes after the last node, in the order of
+the texture numbers. The texture numbers do not follow the order of the nodes: a node refers to its
+texture by the number in its patches, and the texture table says where each one is. The writers of
+bm3d 1.0.0 to 1.3.0 wrote every payload first and every texture after them, in the order of their numbers,
+with the same index layout, the same header and the same version; those files are valid, a reader reads
+both and assumes neither (a node whose texture does not follow its payload is read with two requests).
 
 **The metadata block is last on purpose.** Its length is not known until the build has finished and it
 changes when only a key or a version string changes. Placed last, it moves no other section: every offset
@@ -81,7 +91,9 @@ answers a range request with `200` and the whole body is not usable and the clie
      It never reads the file with unchecked ranges.
 2. `Range: bytes=indexOffset-(indexOffset+indexLength-1)`: the whole index, in one request.
 3. Lazily, for each node the view needs, `bytes=payloadOffset-(payloadOffset+payloadLength-1)` of its record,
-   and, when the node has a texture, the same for the texture record. The metadata block is read only on
+   and, when the node has a texture, the same for the texture record (when the texture starts at the first
+   multiple of 8 after the payload, one request can read both, and the bytes between them, which are zero, are
+   dropped). The metadata block is read only on
    request, with the same kind of range. Every one of these ranges has already been checked when the file
    was opened (section 10.1); only the decoding of what they hold is left for later.
 
@@ -485,6 +497,14 @@ def content_hash(f: bytes) -> str:
 
 A reader validates `metadataOffset` and `metadataLength` (section 11) before it hashes.
 
+The hash covers the order of the items too, so it is the hash of one layout. bm3d 1.4.0 changed the order of
+the textures (section 2) and nothing else: for a model with textures and more than one node, the file it
+writes holds the same payloads, the same textures with the same numbers and the same index, in another
+order, so its content hash differs from the one of the file bm3d 1.3.0 wrote for the same input. The two are
+not the same output in the sense of this section, although they are the same model; a model without
+textures, or with one node, has the same hash with both. `scripts/dump.py chunks` tells whether two files
+hold the same payloads and textures, and `scripts/dump.py layout` whether a file has the order of 1.4.0.
+
 ## 10. Readers
 
 ### 10.1 Order of operations
@@ -498,9 +518,9 @@ check of its decoded counts) and the decoding of a texture (and the check of its
    `headerSize`, the flags and the layouts, then the counts and the ranges of the index and of the
    metadata block.
 2. Read the index and check the tables, the ranges of every payload and texture and their overlaps.
-3. Read payloads and textures when they are needed, each from its own range, and decode them. Ranges of
-   neighbouring nodes or textures are contiguous in a v1 file, so a client MAY merge requests, but nothing
-   requires it.
+3. Read payloads and textures when they are needed, each from its own range, and decode them. In a v1 file
+   the ranges of neighbouring items are contiguous, and the texture of a node is often right after its payload
+   (section 2), so a client MAY merge requests, but nothing requires it.
 
 A file served by HTTP SHOULD carry `Accept-Ranges: bytes`, a `Content-Length` and an `ETag` or
 `Last-Modified`. A client that caches the data of a file keys the cache on the URL, the `formatVersion` and the
@@ -591,8 +611,11 @@ A version 1 writer produces the layout of section 2 and satisfies every rule abo
 * it writes the header with `formatVersion = 1`, `headerSize = 128`, `flags` with `CORTO_COMPRESSED` and,
   if there are textures, `TEXTURE_WEBP`, the layouts of section 3.2 and zero in every reserved byte;
 * it writes the index at `indexOffset = 128`, then the payloads of the real nodes in node order starting at
-  `dataStart` (each starting on a multiple of 8, the gap filled with zero bytes), then the textures in
-  texture order in the same way, then the metadata at the next multiple of 8, and no byte after it;
+  `dataStart` (each starting on a multiple of 8, the gap filled with zero bytes), the texture of a node
+  right after its payload in the same way (a texture that several nodes name after the first of them, one
+  that no node names after the last node, in the order of the texture numbers), then the metadata at the
+  next multiple of 8, and no byte after it. The texture table has a row for each texture number, whatever
+  the order the textures are in the file;
 * it writes the sink with all fields 0 except `firstPatch = patchCount`;
 * **it takes the counts of a node from the encoder, after encoding.** The corto encoder changes them while
   it encodes: it drops the degenerate triangles (two equal vertex indexes) and moves the end of every group

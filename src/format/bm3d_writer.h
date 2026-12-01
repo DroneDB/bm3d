@@ -8,9 +8,11 @@
 //
 // The index comes first in the file and the counts it needs are known before the first payload
 // is written: the caller says how many nodes, patches and textures there will be, and adds the
-// nodes in node order, then the textures in texture order. finish() writes the metadata, goes
-// back to write the header and the index, and gives the file its name; until then the file is
-// written under another name next to it, and a writer that is destroyed unfinished removes it.
+// nodes in node order and each texture, by its number, where it wants it in the file: an item is
+// written where the previous one ended, so a texture that is added right after a node follows the
+// payload of that node. finish() writes the metadata, goes back to write the header and the
+// index, and gives the file its name; until then the file is written under another name next to
+// it, and a writer that is destroyed unfinished removes it.
 
 #pragma once
 
@@ -54,8 +56,13 @@ public:
     void addNode(const NodeRecord& node, const PatchRecord* patches, size_t patchCount, const void* payload,
                  uint64_t length);
 
-    // The next texture, exactly the bytes of the WebP image
-    void addTexture(const void* image, uint64_t length);
+    // The texture number `id` (a row of the texture table), exactly the bytes of the WebP image,
+    // written at the next multiple of 8. A texture is added once: a number that is out of range or
+    // that was added is an Error.
+    void addTexture(uint32_t id, const void* image, uint64_t length);
+
+    // Whether the texture number `id` has been added
+    bool hasTexture(uint32_t id) const;
 
     // Writes the metadata (a JSON object or an empty string; MetadataTooLargeError above 1 MiB),
     // the header and the index, and renames the file. Every node and texture must have been added.
@@ -77,7 +84,8 @@ private:
 
     std::vector<NodeRecord> nodes_;
     std::vector<PatchRecord> patches_;
-    std::vector<TextureRecord> textures_;
+    std::vector<TextureRecord> textures_;  // by texture number; a length of 0 is a texture not added yet
+    uint32_t texturesAdded_ = 0;
     uint64_t vertexCount_ = 0;
     uint64_t faceCount_ = 0;
 };

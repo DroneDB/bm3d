@@ -41,7 +41,8 @@ beforeAll(async () => {
 	const terrain = read('./fixtures/terrain.bm3d');
 	const files = {
 		'/terrain.bm3d': { data: terrain },
-		'/terrain-interleaved.bm3d': { data: await relayout(terrain, LAYOUT.INTERLEAVED) },
+		// the fixture has each texture after its node (bm3d 1.4.0): the same model as 1.3.0 wrote it
+		'/terrain-separate.bm3d': { data: await relayout(terrain, LAYOUT.SEPARATE) },
 		'/old/terrain-1.0.0.bm3d': { data: read('./fixtures/old/terrain-1.0.0.bm3d') },
 		'/sphere.bm3d': { data: read('./fixtures/sphere.bm3d') },
 		'/cutout.bm3d': { data: read('./fixtures/cutout.bm3d') },
@@ -63,8 +64,8 @@ afterEach(() => {
 
 const count = (gl, name) => gl.calls.filter((c) => c.name === name).length;
 
-/** A mesh of the terrain (or of another fixture), a context, and promises for what happens to it. */
-async function setup({ fetch, fixture = 'terrain' } = {}) {
+/** A mesh of the terrain in the layout of bm3d 1.3.0 (or of another fixture), a context, and promises for what happens to it. */
+async function setup({ fetch, fixture = 'terrain-separate' } = {}) {
 	const gl = fakeGl({ returns: { createBuffer: () => ({}), createTexture: () => ({}) } });
 	const context = getContext(gl);
 	const errors = [];
@@ -250,8 +251,8 @@ describe('a node that is requested', () => {
 
 describe('a file with each texture after its node, decoded by the real decoder', () => {
 	it('shows each node of the terrain as the same model as the old layout does, with one request each', async () => {
-		const old = await setup({ fixture: 'terrain' });
-		const now = await setup({ fixture: 'terrain-interleaved' });
+		const old = await setup({ fixture: 'terrain-separate' });
+		const now = await setup({ fixture: 'terrain' });
 		const rangesOf = () => server.requests.filter((r) => r.range && r.range !== 'bytes=0-127').length;
 		server.requests.length = 0;
 		for (const id of [0, 3, 7]) {
@@ -270,8 +271,9 @@ describe('a file with each texture after its node, decoded by the real decoder',
 });
 
 describe('files written by bm3d 1.0.0 to 1.1.3 (the fixtures of those versions)', () => {
-	// terrain: tests/fixtures/old holds the one of 1.0.0 to 1.1.2, tests/fixtures/terrain.bm3d the one of 1.1.3; the sphere is the same file in all
-	for (const [fixture, textured] of [['old/terrain-1.0.0', true], ['terrain', true], ['sphere', false]]) {
+	// terrain: tests/fixtures/old holds the one of 1.0.0 to 1.1.2, and the one of 1.1.3 to 1.3.0 is the fixture with its textures at the end;
+	// the sphere is the same file in all
+	for (const [fixture, textured] of [['old/terrain-1.0.0', true], ['terrain-separate', true], ['sphere', false]]) {
 		it(`loads every node of ${fixture} as an old viewer did: one request for its geometry, one more for its texture`, async () => {
 			const { context, mesh, instance, next, errors } = await setup({ fixture });
 			expect(mesh.hasUvs).toBe(textured);

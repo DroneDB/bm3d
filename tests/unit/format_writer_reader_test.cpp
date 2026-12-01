@@ -168,7 +168,7 @@ Bytes fakeImage(size_t length, uint8_t fill) {
 }
 
 // A root (node 0) refined by two leaves (1 and 2); every node has a payload of a length that is
-// not a multiple of 8, and a texture of its own when `textured`
+// not a multiple of 8, and a texture of its own, right after the node, when `textured`
 Sample writeSample(const TempDir& dir, bool textured, const std::string& metadata = "{\"note\":\"sample\"}") {
     Sample s;
     s.textured = textured;
@@ -194,12 +194,11 @@ Sample writeSample(const TempDir& dir, bool textured, const std::string& metadat
         node.tightRadius = 1.0f;
         s.payloads.push_back(fakePayload(21 + 14 * n, uint8_t(0x50 + n)));
         writer.addNode(node, patches[n].data(), patches[n].size(), s.payloads.back().data(), s.payloads.back().size());
-    }
-    if (textured)
-        for (uint32_t t = 0; t < 3; t++) {
-            s.images.push_back(fakeImage(23 + 7 * t, uint8_t(0x60 + t)));
-            writer.addTexture(s.images.back().data(), s.images.back().size());
+        if (textured) {
+            s.images.push_back(fakeImage(23 + 7 * n, uint8_t(0x60 + n)));
+            writer.addTexture(n, s.images.back().data(), s.images.back().size());
         }
+    }
     SphereRecord sphere;
     sphere.radius = 3.0f;
     writer.finish(sphere, metadata);
@@ -261,11 +260,11 @@ TEST(FormatWriter, everyGapBetweenTheItemsIsZeroAndTheItemsFollowEachOtherAtMult
     TempDir dir;
     const Sample s = writeSample(dir, true);
     Bm3dReader reader = Bm3dReader::open(pathToUtf8(dir.file("sample.bm3d")));
-    std::vector<std::pair<uint64_t, uint64_t>> items;  // offset, length
-    for (uint32_t n = 0; n < 3; n++)
+    std::vector<std::pair<uint64_t, uint64_t>> items;  // offset, length, in the order they were written
+    for (uint32_t n = 0; n < 3; n++) {
         items.push_back({reader.nodes()[n].payloadOffset, reader.nodes()[n].payloadLength});
-    for (const TextureRecord& t : reader.textures())
-        items.push_back({t.offset, t.length});
+        items.push_back({reader.textures()[n].offset, reader.textures()[n].length});
+    }
     uint64_t at = reader.header().indexOffset + reader.header().indexLength;
     for (const auto& [offset, length] : items) {
         EXPECT_EQ(offset, at);  // each starts where the previous one's padding ends
@@ -278,6 +277,98 @@ TEST(FormatWriter, everyGapBetweenTheItemsIsZeroAndTheItemsFollowEachOtherAtMult
     const IndexLayout where = indexLayout(4, 4, 3);
     for (uint64_t i = where.patchTable + 4 * kPatchRecordSize; i < where.textureTable; i++)
         EXPECT_EQ(s.bytes[128 + i], 0);
+}
+
+// --- where the textures go ----------------------------------------------------------------------
+
+// What a model of four nodes (a root and its three children) says to the writer: the texture each node
+// names and, for each texture, the node it is added after (-1: after the last node)
+struct Layout {
+    std::vector<uint32_t> textureOfNode;
+    std::vector<int> after;
+    uint32_t textureCount;
+};
+
+struct Placed {
+    Bytes bytes;
+    std::vector<Bytes> payloads, images;
+};
+
+Placed writeLayout(const TempDir& dir, const Layout& layout) {
+    Placed placed;
+    VertexLayout vertexLayout;
+    vertexLayout.texCoords = true;
+    constexpr uint32_t kNodes = 4;
+    Bm3dWriter writer(pathToUtf8(dir.file("placed.bm3d")), vertexLayout, {kNodes, 6, layout.textureCount});
+    for (uint32_t t = 0; t < layout.textureCount; t++)
+        placed.images.push_back(fakeImage(20 + 9 * t, uint8_t(0x70 + t)));
+    const std::vector<std::vector<PatchRecord>> patches = {
+        {{1, 1, layout.textureOfNode[0]}, {2, 2, layout.textureOfNode[0]}, {3, 3, layout.textureOfNode[0]}},
+        {{4, 2, layout.textureOfNode[1]}},
+        {{4, 2, layout.textureOfNode[2]}},
+        {{4, 2, layout.textureOfNode[3]}},
+    };
+    for (uint32_t n = 0; n < kNodes; n++) {
+        NodeRecord node;
+        node.vertexCount = 5;
+        node.faceCount = n == 0 ? 3 : 2;
+        node.sphere.radius = 1.0f;
+        placed.payloads.push_back(fakePayload(17 + 5 * n, uint8_t(0x50 + n)));
+        writer.addNode(node, patches[n].data(), patches[n].size(), placed.payloads.back().data(), placed.payloads.back().size());
+        for (uint32_t t = 0; t < layout.textureCount; t++)
+            if (layout.after[t] == int(n)) {
+                EXPECT_FALSE(writer.hasTexture(t));
+                writer.addTexture(t, placed.images[t].data(), placed.images[t].size());
+                EXPECT_TRUE(writer.hasTexture(t));
+            }
+    }
+    for (uint32_t t = 0; t < layout.textureCount; t++)
+        if (layout.after[t] < 0)
+            writer.addTexture(t, placed.images[t].data(), placed.images[t].size());
+    writer.finish(SphereRecord(), "");
+    placed.bytes = readFile(pathToUtf8(dir.file("placed.bm3d")));
+    return placed;
+}
+
+TEST(FormatWriter, aTextureAddedAfterANodeFollowsItsPayloadWhateverItsNumber) {
+    // the textures are numbered the other way round from the nodes, as the textures of the builder are
+    // (the nodes are turned round when the graph is complete, the textures are not)
+    TempDir dir;
+    const Placed placed = writeLayout(dir, {{3, 2, 1, 0}, {3, 2, 1, 0}, 4});
+    Bm3dReader reader = Bm3dReader::open(pathToUtf8(dir.file("placed.bm3d")));
+    for (uint32_t n = 0; n < 4; n++) {
+        const NodeRecord& node = reader.nodes()[n];
+        ASSERT_EQ(reader.nodeTexture(n), int64_t(3 - n));
+        const TextureRecord& texture = reader.textures()[3 - n];
+        EXPECT_EQ(texture.offset, alignUp(node.payloadOffset + node.payloadLength)) << n;
+        EXPECT_EQ(reader.readNodePayload(n), placed.payloads[n]) << n;
+        EXPECT_EQ(reader.readTexture(3 - n), placed.images[3 - n]) << n;
+    }
+}
+
+TEST(FormatWriter, aTextureOfSeveralNodesIsWhereTheCallerAddedItAndAnUnusedOneIsLast) {
+    // nodes 0 and 2 name texture 2, with node 1 (and its texture 1) between them: texture 2 is added after
+    // node 0 only; texture 3 belongs to the last node; texture 0 is named by nobody and is added at the end
+    TempDir dir;
+    const Placed placed = writeLayout(dir, {{2, 1, 2, 3}, {-1, 1, 0, 3}, 4});
+    Bm3dReader reader = Bm3dReader::open(pathToUtf8(dir.file("placed.bm3d")));
+    const auto& nodes = reader.nodes();
+    const auto& textures = reader.textures();
+    const auto end = [](uint64_t offset, uint64_t length) { return alignUp(offset + length); };
+    EXPECT_EQ(textures[2].offset, end(nodes[0].payloadOffset, nodes[0].payloadLength));
+    EXPECT_EQ(nodes[1].payloadOffset, end(textures[2].offset, textures[2].length));
+    EXPECT_EQ(textures[1].offset, end(nodes[1].payloadOffset, nodes[1].payloadLength));
+    EXPECT_EQ(nodes[2].payloadOffset, end(textures[1].offset, textures[1].length));
+    EXPECT_EQ(nodes[3].payloadOffset, end(nodes[2].payloadOffset, nodes[2].payloadLength));
+    EXPECT_EQ(textures[3].offset, end(nodes[3].payloadOffset, nodes[3].payloadLength));
+    EXPECT_EQ(textures[0].offset, end(textures[3].offset, textures[3].length));
+    EXPECT_EQ(reader.header().metadataOffset, end(textures[0].offset, textures[0].length));
+    EXPECT_EQ(reader.nodeTexture(0), 2);
+    EXPECT_EQ(reader.nodeTexture(2), 2);
+    for (uint32_t t = 0; t < 4; t++)
+        EXPECT_EQ(reader.readTexture(t), placed.images[t]) << t;
+    for (uint32_t n = 0; n < 4; n++)
+        EXPECT_EQ(reader.readNodePayload(n), placed.payloads[n]) << n;
 }
 
 // --- the writer refuses what the format does not hold -------------------------------------------
@@ -325,6 +416,48 @@ TEST(FormatWriter, aModelWithTextureCoordinatesHasTexturesAndOneWithoutDoesNot) 
     layout.texCoords = false;
     EXPECT_THROW(Bm3dWriter(pathToUtf8(dir.file("b.bm3d")), layout, {1, 1, 1}), Error);
     EXPECT_TRUE(dir.list().empty());
+}
+
+// A writer with one node and two textures, and an image; the body works on them, and no file is left
+void withTexturedWriter(const std::function<void(Bm3dWriter&, const Bytes&)>& body) {
+    TempDir dir;
+    {
+        VertexLayout layout;
+        layout.texCoords = true;
+        Bm3dWriter writer(pathToUtf8(dir.file("o.bm3d")), layout, {1, 1, 2});
+        NodeRecord node;
+        node.vertexCount = 3;
+        node.faceCount = 1;
+        PatchRecord patch;
+        patch.node = 1;
+        patch.triangleOffset = 1;
+        patch.texture = 0;
+        Bytes stream(10, 1);
+        writer.addNode(node, &patch, 1, stream.data(), stream.size());
+        body(writer, fakeImage(16, 9));
+    }
+    EXPECT_TRUE(dir.list().empty());
+}
+
+TEST(FormatWriter, aTextureIsAddedOnceAndByANumberTheTableHas) {
+    withTexturedWriter([](Bm3dWriter& writer, const Bytes& image) {
+        EXPECT_THROW(writer.addTexture(2, image.data(), image.size()), Error);
+        EXPECT_FALSE(writer.hasTexture(2));
+        EXPECT_FALSE(writer.hasTexture(0));
+        writer.addTexture(1, image.data(), image.size());
+        EXPECT_TRUE(writer.hasTexture(1));
+        EXPECT_FALSE(writer.hasTexture(0));
+        EXPECT_THROW(writer.addTexture(1, image.data(), image.size()), Error);
+        EXPECT_THROW(writer.addTexture(0, image.data(), 0), Error);
+        EXPECT_FALSE(writer.hasTexture(0));
+    });
+}
+
+TEST(FormatWriter, aModelWithATextureThatWasNotAddedIsNotWritten) {
+    withTexturedWriter([](Bm3dWriter& writer, const Bytes& image) {
+        writer.addTexture(1, image.data(), image.size());
+        EXPECT_THROW(writer.finish(SphereRecord(), "{}"), Error);  // texture 0 is missing
+    });
 }
 
 TEST(FormatWriter, aModelThatIsNotCompleteIsNotWritten) {

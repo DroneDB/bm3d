@@ -90,12 +90,25 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 	if(progress)
 		progress->expect(uint64_t(sink) + textures.count());
 
-	//NODES: compressed on the threads, written in the order of the graph
+	//A texture is read back from the store, one at a time, and written where the writer is
+	std::vector<unsigned char> image;
+	const auto writeTexture = [&](uint32_t texture) {
+		textures.read(texture, image);
+		writer.addTexture(texture, image.data(), image.size());
+		if(progress)
+			progress->advance(1);
+	};
+
+	//NODES: compressed on the threads, written in the order of the graph, each followed by its texture. The
+	//patches of a node name one texture. A texture that several nodes use follows the first of them in the file.
 	OrderedExecutor &executor = workers_.executor;
 	OrderedResults<CompressedNode> compressed(executor, [&](const CompressedNode &done) {
 		writer.addNode(done.record, done.patches.data(), done.patches.size(), done.stream.data(), done.stream.size());
 		if(progress)
 			progress->advance(1);
+		const uint32_t texture = done.patches[0].texture;
+		if(texture != kNoTexture && !writer.hasTexture(texture))
+			writeTexture(texture);
 	});
 	const size_t window = executor.workerCount() == 0 ? 1 : size_t(2 * executor.threads() + 2);
 	for(uint32_t i = 0; i < sink; i++) {
@@ -121,14 +134,10 @@ void ModelSaver::save(ModelDag &dag, NodeTextureStore &textures, const std::stri
 	}
 	compressed.commitAll();
 
-	//TEXTURES
-	std::vector<unsigned char> image;
-	for(size_t texture = 0; texture < textures.count(); texture++) {
-		textures.read(texture, image);
-		writer.addTexture(image.data(), image.size());
-		if(progress)
-			progress->advance(1);
-	}
+	//the textures that no node uses, after the nodes, in texture order
+	for(uint32_t texture = 0; texture < textures.count(); texture++)
+		if(!writer.hasTexture(texture))
+			writeTexture(texture);
 
 	SphereRecord sphere;
 	for(int k = 0; k < 3; k++)

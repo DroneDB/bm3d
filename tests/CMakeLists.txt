@@ -93,6 +93,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/level_builder_test.cpp
     unit/mesh_loader_registry_test.cpp
     unit/metadata_test.cpp
+    unit/model_saver_test.cpp
     unit/node_texture_store_test.cpp
     unit/ordered_executor_test.cpp
     unit/obj_materials_test.cpp

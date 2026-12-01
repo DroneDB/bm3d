@@ -191,7 +191,7 @@ TEST(NodeCompressor, aNodeWithColoursAndTextureCoordinatesIsEncodedWithThem) {
     patch.texture = 0;
     writer.addNode(node, &patch, 1, encoded.stream.data(), encoded.stream.size());
     const unsigned char image[16] = {'R', 'I', 'F', 'F', 8, 0, 0, 0, 'W', 'E', 'B', 'P', 0, 0, 0, 0};
-    writer.addTexture(image, sizeof(image));
+    writer.addTexture(0, image, sizeof(image));
     writer.finish(SphereRecord(), "");
 
     Bm3dReader reader = Bm3dReader::open(path);

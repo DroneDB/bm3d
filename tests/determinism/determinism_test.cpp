@@ -130,6 +130,26 @@ void expectDefinedSink(const fs::path& path) {
         ASSERT_EQ(file[size_t(i)], 0) << "index padding byte " << i;
 }
 
+// The texture of a node starts where the padding after its payload ends, with a texture that
+// several nodes name placed after the first of them, and the file has no other order
+void expectTexturesFollowTheirNodes(const fs::path& path) {
+    bm3d::detail::Bm3dReader reader = bm3d::detail::Bm3dReader::open(pathToUtf8(path));
+    std::vector<bool> placed(reader.textures().size(), false);
+    uint64_t end = reader.header().indexOffset + reader.header().indexLength;
+    for (uint32_t n = 0; n < reader.sink(); n++) {
+        const auto& node = reader.nodes()[n];
+        ASSERT_EQ(node.payloadOffset, end) << "node " << n;
+        end = bm3d::detail::alignUp(node.payloadOffset + node.payloadLength);
+        const int64_t texture = reader.nodeTexture(n);
+        if (texture < 0 || placed[size_t(texture)])
+            continue;
+        placed[size_t(texture)] = true;
+        ASSERT_EQ(reader.textures()[size_t(texture)].offset, end) << "the texture of node " << n;
+        end = bm3d::detail::alignUp(end + reader.textures()[size_t(texture)].length);
+    }
+    EXPECT_EQ(reader.header().metadataOffset, end) << "every texture is named by a node";
+}
+
 // Enough triangles for several levels of nodes (a node holds a few thousand)
 constexpr int kWaveSquares = 200;  // 80000 triangles
 constexpr int kGridCells = 72;     // 10368 triangles, over a texture of 1024 pixels
@@ -144,6 +164,8 @@ TEST(Determinism, aTexturedObjIsBuiltTheSameEveryTime) {
     const Builds b = buildTwice(dir, "grid.obj");
     expectDeterministic(b);
     expectDefinedSink(dir.file("out-1-0.bm3d"));
+    for (int threads : kThreadCounts)
+        expectTexturesFollowTheirNodes(dir.file("out-" + std::to_string(threads) + "-0.bm3d"));
 
     // the model is large enough to be worth the test: several levels, each node with its texture
     const Bm3dFile f = readBm3dFile(dir.file("out-1-0.bm3d"));

@@ -28,7 +28,7 @@ Bm3dWriter::Bm3dWriter(const std::string& path, const VertexLayout& layout, cons
     index_ = indexLayout(counts.nodes + 1, counts.patches, counts.textures);
     nodes_.reserve(counts.nodes);
     patches_.reserve(counts.patches);
-    textures_.reserve(counts.textures);
+    textures_.resize(counts.textures);
 
     file_.open(partPath_);
     created_ = true;
@@ -68,8 +68,6 @@ void Bm3dWriter::addNode(const NodeRecord& node, const PatchRecord* patches, siz
     const size_t index = nodes_.size();
     if (index >= counts_.nodes || patches_.size() + patchCount > counts_.patches)
         throw Error("more nodes or patches than the writer was told of");
-    if (!textures_.empty())
-        throw Error("a node is added after a texture");
     if (node.faceCount == 0 || node.vertexCount < 3)
         throw Error("node " + std::to_string(index) + " has no triangle once encoded (" +
                     std::to_string(node.vertexCount) + " vertices, " + std::to_string(node.faceCount) +
@@ -101,26 +99,32 @@ void Bm3dWriter::addNode(const NodeRecord& node, const PatchRecord* patches, siz
     faceCount_ += node.faceCount;
 }
 
-void Bm3dWriter::addTexture(const void* image, uint64_t length) {
-    if (nodes_.size() != counts_.nodes)
-        throw Error("a texture is added before the last node");
-    if (textures_.size() >= counts_.textures)
-        throw Error("more textures than the writer was told of");
+void Bm3dWriter::addTexture(uint32_t id, const void* image, uint64_t length) {
+    if (id >= counts_.textures)
+        throw Error("texture " + std::to_string(id) + " is not one of the " + std::to_string(counts_.textures) +
+                    " the writer was told of");
+    if (hasTexture(id))
+        throw Error("texture " + std::to_string(id) + " is added twice");
     if (length == 0)
-        throw Error("texture " + std::to_string(textures_.size()) + " is empty");
+        throw Error("texture " + std::to_string(id) + " is empty");
     TextureRecord record;
     record.offset = file_.pos();
     record.length = length;
     file_.write(image, static_cast<size_t>(length));
     padToAlignment();
-    textures_.push_back(record);
+    textures_[id] = record;
+    texturesAdded_++;
+}
+
+bool Bm3dWriter::hasTexture(uint32_t id) const {
+    return id < textures_.size() && textures_[id].length != 0;
 }
 
 void Bm3dWriter::finish(const SphereRecord& sphere, const std::string& metadata) {
-    if (nodes_.size() != counts_.nodes || patches_.size() != counts_.patches || textures_.size() != counts_.textures)
+    if (nodes_.size() != counts_.nodes || patches_.size() != counts_.patches || texturesAdded_ != counts_.textures)
         throw Error("the model is not complete: " + std::to_string(nodes_.size()) + " of " +
                     std::to_string(counts_.nodes) + " nodes, " + std::to_string(patches_.size()) + " of " +
-                    std::to_string(counts_.patches) + " patches and " + std::to_string(textures_.size()) + " of " +
+                    std::to_string(counts_.patches) + " patches and " + std::to_string(texturesAdded_) + " of " +
                     std::to_string(counts_.textures) + " textures");
     checkMetadataLength(metadata.size());
     if (!metadata.empty()) {
