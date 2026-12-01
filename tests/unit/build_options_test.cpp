@@ -36,6 +36,25 @@ TEST(BuildOptions, theDefaultIsOneThreadPerCore) {
     EXPECT_EQ(bm3d::BuildOptions{}.threads, 0);
 }
 
+TEST(BuildOptions, noProgressFunctionAndAnOriginOfZeroAreTheDefaults) {
+    EXPECT_FALSE(bm3d::BuildOptions{}.progress);
+    const bm3d::BuildResult result;
+    for (int k = 0; k < 3; k++)
+        EXPECT_EQ(result.origin[k], 0.0);
+}
+
+// The refusals before the build do not report: the function is for a build that has started
+TEST(BuildOptions, aRefusedArgumentOrAMissingInputCallsNoProgressFunction) {
+    TempDir dir;
+    int calls = 0;
+    bm3d::BuildOptions options;
+    options.progress = [&](const bm3d::BuildProgress&) { calls++; };
+    EXPECT_THROW(bm3d::build(dir.file("missing.obj"), dir.file("out.bm3d"), options), bm3d::Error);
+    options.threads = -3;
+    EXPECT_THROW(bm3d::build(dir.file("missing.obj"), dir.file("out.bm3d"), options), bm3d::Error);
+    EXPECT_EQ(calls, 0);
+}
+
 TEST(BuildOptions, aThreadCountFromZeroTo4096PassesTheArgumentCheck) {
     TempDir dir;
     // The input is missing, which is the failure that comes after the arguments are accepted
