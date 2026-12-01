@@ -9,7 +9,7 @@
 // of the nodes that are on the GPU.
 
 import { getContext } from './context.js';
-import { FadeValues } from './fade.js';
+import { FadeViews } from './fade.js';
 import { matInv, matMul } from './math.js';
 import { PriorityQueue } from './priority-queue.js';
 import { ABSENT, Bm3dMesh, READY } from './mesh.js';
@@ -39,14 +39,13 @@ export class Instance {
 		this.sameResolution = false;
 		this.currentResolution = 0;
 		// The fade between levels (see fade.js): its duration in ms (0: none), the clock and the scheduler it uses
-		// (a test replaces them), and what the last frame found
+		// (a test replaces them), and the views of the cameras
 		this.fade = 0;
 		this.clock = () => performance.now();
 		this.schedule = nextFrame;
 		this.fadeValues = null; // per node, the values of the frame being drawn, or null when it is drawn without fade
 		this.fadeUniforms = null; // the locations of the uniforms of the fade in the program of the host, set before render()
-		this.fadeState = null;
-		this.fading = false; // whether the last frame is drawn with a fade that is not over
+		this.fadeViews = new FadeViews();
 		this.updateScheduled = false;
 	}
 
@@ -93,9 +92,13 @@ export class Instance {
 			if (index >= 0) t.context.meshes.splice(index, 1);
 		}
 		t.mesh = null;
-		t.fadeState = null;
+		t.fadeViews = new FadeViews();
 		t.fadeValues = null;
-		t.fading = false;
+	}
+
+	/** Whether the last frame of a camera was drawn with a fade that is not over. */
+	get fading() {
+		return this.fade > 0 && this.fadeViews.isFading(this.clock());
 	}
 
 	get isReady() {
@@ -329,25 +332,15 @@ export class Instance {
 	}
 
 	/**
-	 * The values of the fade for this frame (see fade.js), and whether it is still going on. The values
-	 * are kept up to date whenever `fade` is on, also for a program that cannot show them, so that a material
-	 * that gets the code later does not start a fade of the whole model; they are used to draw only for a
-	 * program that has the uniforms.
+	 * The values of the fade for this frame of `camera` (see fade.js). They are kept up to date whenever `fade` is on,
+	 * also for a program that cannot show them, so that a material that gets the code later does not start a
+	 * fade of the whole model; they are used to draw only for a program that has the uniforms.
 	 */
-	updateFade() {
+	updateFade(camera) {
 		const t = this;
-		if (!(t.fade > 0)) {
-			t.fadeState = null;
-			t.fadeValues = null;
-			t.fading = false;
-			return;
-		}
-		if (!t.fadeState || t.fadeState.nodeCount !== t.mesh.nodeCount) {
-			t.fadeState = new FadeValues(t.mesh.nodeCount);
-		}
-		const going = t.fadeState.update(t.mesh, t.selected, t.clock(), t.fade);
-		t.fadeValues = t.fadeUniforms ? t.fadeState.values : null;
-		t.fading = going && t.fadeValues !== null;
+		const shown = t.fadeUniforms !== null;
+		const values = t.fadeViews.update(camera, t.mesh, t.selected, t.clock(), t.fade, shown);
+		t.fadeValues = shown ? values : null;
 	}
 
 	/**
@@ -361,7 +354,8 @@ export class Instance {
 		t.updateScheduled = true;
 		t.schedule(() => {
 			t.updateScheduled = false;
-			if (t.mesh && t.onUpdate) t.onUpdate();
+			// (not when the host has drawn the end of it meanwhile)
+			if (t.mesh && t.onUpdate && t.fadeViews.unfinished.size > 0) t.onUpdate();
 		});
 	}
 
@@ -505,10 +499,11 @@ export class Instance {
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
 	}
 
-	render() {
+	/** Draws the view that updateView set; `camera` is the object that tells the views of the model from each other. */
+	render(camera = this) {
 		if (!this.isReady) return;
 		this.traversal();
-		this.updateFade();
+		this.updateFade(camera);
 		this.renderNodes();
 		this.scheduleUpdate();
 	}

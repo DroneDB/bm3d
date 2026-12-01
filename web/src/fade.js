@@ -12,10 +12,16 @@
 // from there to the value of its parent by the parent, and so on up to a node of value 1: every pixel of a
 // surface is drawn by exactly one node, whatever the number of levels that fade together.
 //
-// This file holds the arithmetic and the state of one view of a model; the shader code that applies the
+// This file holds the arithmetic and the state of the views of a model; the shader code that applies the
 // thresholds is in fade-material.js and the drawing in instance.js.
 
 export const BAYER_SIZE = 8;
+
+const NOT_SELECTED = Infinity; // for the time a node was selected
+const ALWAYS = -Infinity;
+// A view whose frames stop in the middle of a fade (its camera is not used any more, the object is hidden) counts as
+// fading until this long (ms) after the fade would have been over
+const ABANDONED_AFTER = 1000;
 
 /**
  * The 8 x 8 Bayer matrix at pixel (`x`, `y`), the integers 0 .. 63, from the recursive definition
@@ -57,8 +63,21 @@ export class FadeValues {
 	constructor(nodeCount) {
 		this.nodeCount = nodeCount;
 		this.values = new Float64Array(nodeCount);
-		this.since = new Float64Array(nodeCount).fill(-1); // the time the node was selected, -1 when it is not
+		this.since = new Float64Array(nodeCount).fill(NOT_SELECTED); // the time the node was selected
 		this.generation = new Uint32Array(nodeCount);
+		this.until = 0; // when the fade found by the last update is over
+	}
+
+	/** Takes the nodes `selected` for nodes that have been there always: they do not fade in. */
+	startWith(mesh, selected) {
+		for (let n = 0; n < mesh.sink; n++) if (selected[n]) this.since[n] = ALWAYS;
+		this.generation.set(mesh.generation);
+	}
+
+	/** Takes over from `other` when each node was selected. */
+	startAs(other) {
+		this.since.set(other.since);
+		this.generation.set(other.generation);
 	}
 
 	/**
@@ -71,12 +90,13 @@ export class FadeValues {
 		const { values, since, generation } = this;
 		const { first, list } = mesh.parents;
 		let fading = false;
+		this.until = -Infinity;
 		for (let n = 0; n < mesh.sink; n++) {
 			if (!selected[n]) {
-				since[n] = -1;
+				since[n] = NOT_SELECTED;
 				continue;
 			}
-			if (since[n] < 0 || generation[n] !== mesh.generation[n]) {
+			if (since[n] === NOT_SELECTED || generation[n] !== mesh.generation[n]) {
 				since[n] = now;
 				generation[n] = mesh.generation[n];
 			}
@@ -87,8 +107,67 @@ export class FadeValues {
 				if (selected[parent] && values[parent] < value) value = values[parent];
 			}
 			values[n] = value;
-			if (value < 1) fading = true;
+			if (value < 1) {
+				fading = true;
+				this.until = Math.max(this.until, since[n] + fade);
+			}
 		}
 		return fading;
 	}
+}
+
+/**
+ * The fades of the views of one object: each camera that draws it (an inset, the two halves of a split view, the eyes of
+ * a headset, which three.js draws with a camera each) selects nodes of its own, so each has its own values. A camera that
+ * draws the object for the first time starts from what the last one drew: a host that makes a new camera for each
+ * frame has one fade.
+ */
+export class FadeViews {
+	constructor() {
+		this.views = new WeakMap(); // camera -> { values, selected, shown }
+		this.latest = null; // the view of the last frame
+		this.unfinished = new Set(); // the views whose last frame shows a fade that is not over
+	}
+
+	/**
+	 * The values of the nodes for a frame of `camera` at time `now` (see FadeValues.update), or null without a fade
+	 * (`fade` 0). The nodes that the view drew when there was no fade start with the value 1 when it is turned on.
+	 * `shown` says whether the program of the frame draws with the values: a fade that no program
+	 * of the view shows (a camera may draw several passes) is not a fade that goes on.
+	 */
+	update(camera, mesh, selected, now, fade, shown) {
+		const view = this.views.get(camera) || { values: null, selected: null, shown: false };
+		this.views.set(camera, view);
+		for (const other of this.unfinished) if (isAbandoned(other, now)) this.unfinished.delete(other);
+		const previous = view.values || view.selected ? view : this.latest;
+		this.latest = view;
+		if (!(fade > 0)) {
+			view.values = null;
+			view.selected = selected;
+			this.unfinished.delete(view);
+			return null;
+		}
+		if (!view.values) {
+			const values = new FadeValues(mesh.nodeCount);
+			if (previous && previous.values) values.startAs(previous.values);
+			else if (previous) values.startWith(mesh, previous.selected);
+			view.values = values;
+			view.selected = null;
+		}
+		const going = view.values.update(mesh, selected, now, fade);
+		view.shown = going && (view.shown || shown);
+		if (view.shown) this.unfinished.add(view);
+		else this.unfinished.delete(view);
+		return view.values.values;
+	}
+
+	/** Whether a view shows a fade that is not over, at time `now`. */
+	isFading(now) {
+		for (const view of this.unfinished) if (!isAbandoned(view, now)) return true;
+		return false;
+	}
+}
+
+function isAbandoned(view, now) {
+	return now > view.values.until + ABANDONED_AFTER;
 }

@@ -292,12 +292,12 @@ async function openFading({ fade = 300, textures = false } = {}) {
 
 const callsOf = (gl, from = 0) => gl.calls.slice(from).filter((c) => c.name === 'drawElements' || c.name === 'uniform1f').map((c) => (c.name === 'drawElements' ? ['draw', c.args[1] / 3, c.args[3] / 6] : ['uniform', c.args[0], c.args[1]]));
 
-/** Draws the nodes `ids` (at time `now`) and returns the draw and uniform calls. */
-function drawn(instance, gl, ids, now) {
+/** Draws the nodes `ids` (at time `now`, for `camera`) and returns the draw and uniform calls. */
+function drawn(instance, gl, ids, now, camera) {
 	instance.selected = select(instance.mesh.nodeCount, ...ids);
 	instance.clock = () => now;
 	const before = gl.calls.length;
-	instance.render();
+	instance.render(camera);
 	return callsOf(gl, before);
 }
 
@@ -580,7 +580,156 @@ describe('the fade of several views of one model', () => {
 		drawn(one.instance, one.gl, [0, 1, 2], 150);
 		const calls = drawn(two, one.gl, [0, 1, 2], 150); // nodes 1 and 2 are new in this view
 		expect(calls).toEqual([['draw', 6, 0]]);
-		expect(one.instance.fadeState.values[1]).toBe(0.5);
-		expect(two.fadeState.values[1]).toBe(0);
+		expect(one.instance.fadeValues[1]).toBe(0.5);
+		expect(two.fadeValues[1]).toBe(0);
+	});
+});
+
+describe('the fade of one object that several cameras draw', () => {
+	const main = { name: 'main' };
+	const inset = { name: 'inset' };
+	/** A frame of `camera` that draws the nodes `ids`: the values of the nodes it selects. */
+	function frame(instance, gl, camera, ids, now) {
+		drawn(instance, gl, ids, now, camera);
+		return ids.map((id) => instance.fadeValues[id]);
+	}
+
+	it('ends in each view, though each frame of one drops the nodes of the other', async () => {
+		const { gl, instance } = await openFading();
+		for (const now of [0, 100, 200]) {
+			expect(frame(instance, gl, main, [0, 1], now)).toEqual([1, now / 300]);
+			expect(frame(instance, gl, inset, [0, 2], now)).toEqual([1, now / 300]);
+			expect(instance.fading).toBe(true);
+		}
+		expect(frame(instance, gl, main, [0, 1], 300)).toEqual([1, 1]);
+		expect(instance.fading).toBe(true); // the inset has not drawn the end of its own
+		expect(frame(instance, gl, inset, [0, 2], 300)).toEqual([1, 1]);
+		expect(instance.fading).toBe(false);
+		expect(frame(instance, gl, main, [0, 1], 316)).toEqual([1, 1]);
+		expect(frame(instance, gl, inset, [0, 2], 316)).toEqual([1, 1]);
+		expect(instance.fading).toBe(false);
+	});
+
+	it('is in progress while one view fades, and onUpdate is called for it', async () => {
+		const { gl, instance } = await openFading();
+		const frames = [];
+		let updates = 0;
+		instance.schedule = (callback) => frames.push(callback);
+		instance.onUpdate = () => updates++;
+		const tick = () => frames.splice(0).forEach((callback) => callback());
+		frame(instance, gl, main, [0, 1], 0);
+		frame(instance, gl, inset, [0], 0);
+		expect(instance.fading).toBe(true); // the last frame, of the inset, shows no fade
+		tick();
+		expect(updates).toBe(1);
+		frame(instance, gl, main, [0, 1], 300);
+		frame(instance, gl, inset, [0], 300);
+		tick();
+		expect(updates).toBe(1);
+		expect(instance.fading).toBe(false);
+	});
+
+	it('does not go on for a camera that does not draw any more', async () => {
+		const { gl, instance } = await openFading();
+		instance.schedule = () => {};
+		frame(instance, gl, inset, [0, 2], 0);
+		for (let now = 0; now <= 1300; now += 100) {
+			frame(instance, gl, main, [0], now);
+			expect(instance.fading).toBe(true);
+		}
+		frame(instance, gl, main, [0], 1400);
+		expect(instance.fading).toBe(false);
+		expect(instance.fadeViews.unfinished.size).toBe(0);
+		// it comes back: the fade is over
+		expect(frame(instance, gl, inset, [0, 2], 1500)).toEqual([1, 1]);
+
+		// and when nothing is drawn at all, as when the object is hidden
+		frame(instance, gl, main, [0, 1], 2000);
+		expect(instance.fading).toBe(true);
+		instance.clock = () => 4000;
+		expect(instance.fading).toBe(false);
+	});
+
+	it('is one fade for a host that makes a camera for each frame', async () => {
+		const { gl, instance } = await openFading();
+		expect(frame(instance, gl, {}, [0, 1], 0)).toEqual([1, 0]);
+		expect(frame(instance, gl, {}, [0, 1], 150)).toEqual([1, 0.5]);
+		expect(frame(instance, gl, {}, [0, 1, 3], 300)).toEqual([1, 1, 0]);
+		expect(frame(instance, gl, {}, [0, 1, 3], 600)).toEqual([1, 1, 1]);
+		instance.clock = () => 2000;
+		expect(instance.fading).toBe(false);
+	});
+
+	it('does not depend on the last pass of a camera: a pass whose program cannot show it does not end it', async () => {
+		const { gl, instance } = await openFading();
+		const uniforms = instance.fadeUniforms;
+		const plainPass = (now) => {
+			instance.fadeUniforms = null;
+			const calls = drawn(instance, gl, [0, 1, 2], now, main);
+			instance.fadeUniforms = uniforms;
+			return calls;
+		};
+		drawn(instance, gl, [0, 1, 2], 0, main);
+		expect(plainPass(0)).toEqual([['draw', 8, 0], ['draw', 8, 0]]);
+		expect(instance.fading).toBe(true);
+		expect(frame(instance, gl, main, [0, 1, 2], 150)).toEqual([1, 0.5, 0.5]);
+		plainPass(150);
+		expect(instance.fading).toBe(true);
+		plainPass(300); // before the one that shows it
+		expect(instance.fading).toBe(false);
+		expect(frame(instance, gl, main, [0, 1, 2], 300)).toEqual([1, 1, 1]);
+	});
+});
+
+describe('a fade that is turned on at run time', () => {
+	it('is for the nodes that are drawn later: those that were drawn stay whole, in each view', async () => {
+		const { gl, instance } = await openFading({ fade: 0 });
+		const [main, inset] = [{}, {}];
+		drawn(instance, gl, [0, 1], 0, main);
+		drawn(instance, gl, [0, 2], 0, inset);
+		expect(instance.fading).toBe(false);
+		instance.fade = 300;
+		expect(instance.fading).toBe(false);
+		// the same calls as without a fade
+		expect(drawn(instance, gl, [0, 1], 10, main)).toEqual([['draw', 3, 3], ['draw', 8, 0]]);
+		expect(drawn(instance, gl, [0, 2], 10, inset)).toEqual([['draw', 3, 0], ['draw', 8, 0]]);
+		expect(instance.fading).toBe(false);
+		// a node that the view has not drawn fades in
+		drawn(instance, gl, [0, 1, 3], 100, main);
+		expect(Array.from(instance.fadeValues.subarray(0, 4))).toEqual([1, 1, 0, 0]);
+		expect(instance.fading).toBe(true);
+		drawn(instance, gl, [0, 1, 3], 250, main);
+		expect(instance.fadeValues[3]).toBe(0.5);
+
+		// off and on again, in the middle of that fade: node 3 was drawn whole meanwhile
+		instance.fade = 0;
+		expect(instance.fading).toBe(false);
+		drawn(instance, gl, [0, 1, 3], 260, main);
+		instance.fade = 300;
+		drawn(instance, gl, [0, 1, 3], 270, main);
+		expect(instance.fadeValues[3]).toBe(1);
+		expect(instance.fading).toBe(false);
+		// one that left and comes back fades in as ever
+		drawn(instance, gl, [0], 280, main);
+		drawn(instance, gl, [0, 1], 290, main);
+		expect(instance.fadeValues[1]).toBe(0);
+	});
+
+	it('before the first frame fades in what is drawn after it, but the coarsest nodes', async () => {
+		const { gl, instance } = await openFading({ fade: 0 });
+		instance.fade = 300;
+		drawn(instance, gl, [0, 1], 5);
+		expect(Array.from(instance.fadeValues.subarray(0, 2))).toEqual([1, 0]);
+	});
+
+	it('fades in a node that was dropped and loaded again since', async () => {
+		const { gl, instance } = await openFading({ fade: 0 });
+		drawn(instance, gl, [0, 1], 0);
+		instance.fade = 300;
+		drawn(instance, gl, [0, 1], 10);
+		expect(instance.fadeValues[1]).toBe(1);
+		instance.mesh.generation[1]++;
+		drawn(instance, gl, [0, 1], 20);
+		expect(instance.fadeValues[1]).toBe(0);
 	});
 });
