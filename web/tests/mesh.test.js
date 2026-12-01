@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { GlContext, getContext } from '../src/context.js';
 import { getDecoder } from '../src/decoder-client.js';
 import { ErrorCode } from '../src/format.js';
-import { ABSENT, Bm3dMesh, READY } from '../src/mesh.js';
+import { ABSENT, Bm3dMesh, LOADING, READY } from '../src/mesh.js';
 import { fakeGl } from './support/fake-gl.js';
 import { NodeWorker } from './support/node-worker.js';
 import { relayout } from './support/relayout.js';
@@ -269,19 +269,26 @@ describe('a file with each texture after its node, decoded by the real decoder',
 
 describe('the cache rule', () => {
 	/** A mesh that only records what is asked of it. */
-	function stubMesh(status, errors) {
+	function stubMesh(status, errors, requests = []) {
 		const log = [];
 		return {
 			log,
+			requestCount: (id) => requests[id] ?? 1,
 			nodeCount: status.length,
 			status: Uint8Array.from(status),
 			errors: Float32Array.from(errors),
 			frames: new Uint32Array(status.length),
-			release: (context, id) => {
+			release(context, id) {
 				log.push(`release ${id}`);
+				this.status[id] = ABSENT;
 				context.cacheSize -= 100;
 			},
-			request: (context, id) => log.push(`request ${id}`),
+			request(context, id) {
+				log.push(`request ${id}`);
+				this.status[id] = LOADING;
+				context.cacheSize += 100;
+				context.slots.reserve(requests[id] ?? 1);
+			},
 		};
 	}
 
@@ -308,12 +315,53 @@ describe('the cache rule', () => {
 		expect(mesh.log).toEqual([]);
 	});
 
-	it('asks for no more than three nodes at a time', () => {
+	it('starts as many nodes as the free requests allow, the largest error first', () => {
 		const context = new GlContext(fakeGl());
-		const mesh = stubMesh([0, 0], [0, 0]);
-		context.pending = 3;
-		context.candidates = [{ id: 0, mesh, error: 2, frame: 0 }];
+		const mesh = stubMesh([0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]);
+		context.candidates = [3, 1, 7, 0, 5, 2, 6, 4].map((id) => ({ id, mesh, error: id, frame: 0 }));
+		context.updateCache();
+		expect(mesh.log).toEqual(['request 7', 'request 6', 'request 5', 'request 4', 'request 3', 'request 2']);
+		expect(context.slots.used).toBe(6);
+		// nothing more goes until a request ends
+		context.candidates = [{ id: 1, mesh, error: 1, frame: 0 }];
+		mesh.log.length = 0;
 		context.updateCache();
 		expect(mesh.log).toEqual([]);
+		context.slots.release();
+		context.candidates = [{ id: 1, mesh, error: 1, frame: 0 }];
+		context.updateCache();
+		expect(mesh.log).toEqual(['request 1']);
+	});
+
+	it('starts at most the number of nodes of one update, whatever the free requests', () => {
+		const context = new GlContext(fakeGl());
+		context.limits.openRequests = 20;
+		context.limits.nodesPerUpdate = 3;
+		const mesh = stubMesh([0, 0, 0, 0, 0], [0, 0, 0, 0, 0]);
+		context.candidates = [0, 1, 2, 3, 4].map((id) => ({ id, mesh, error: 5 - id, frame: 0 }));
+		context.updateCache();
+		expect(mesh.log).toEqual(['request 0', 'request 1', 'request 2']);
+	});
+
+	it('makes a node of two requests wait until both fit, and no node with a smaller error goes before it', () => {
+		const context = new GlContext(fakeGl());
+		const mesh = stubMesh([0, 0, 0], [0, 0, 0], [2, 2, 1]);
+		context.slots.used = 5; // one slot free
+		context.candidates = [{ id: 0, mesh, error: 9, frame: 0 }, { id: 2, mesh, error: 1, frame: 0 }];
+		context.updateCache();
+		expect(mesh.log).toEqual([]);
+		context.slots.release(); // two free: the node of two requests goes, and the other has to wait again
+		context.candidates = [{ id: 0, mesh, error: 9, frame: 0 }, { id: 2, mesh, error: 1, frame: 0 }];
+		context.updateCache();
+		expect(mesh.log).toEqual(['request 0']);
+		expect(context.slots.used).toBe(6);
+	});
+
+	it('does not start a node that is not absent any more', () => {
+		const context = new GlContext(fakeGl());
+		const mesh = stubMesh([2, 0], [0, 0]);
+		context.candidates = [{ id: 0, mesh, error: 5, frame: 0 }, { id: 1, mesh, error: 1, frame: 0 }, { id: 1, mesh, error: 1, frame: 0 }];
+		context.updateCache();
+		expect(mesh.log).toEqual(['request 1']);
 	});
 });

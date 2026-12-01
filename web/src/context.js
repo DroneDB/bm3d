@@ -5,13 +5,117 @@
 // Nexus: Copyright (c) 2012-2020, Visual Computing Lab, ISTI - CNR. All rights reserved.
 // MIT licence; the licence text is in the LICENSE file of this package.
 
-// What the meshes drawn on one WebGL context share: the budget of memory for nodes, the number of
-// requests in flight, the error the view accepts, and the rule that decides which node to load next
-// and which to drop to make room. Nodes of different contexts are never shared.
+// What the meshes drawn on one WebGL context share: the budget of memory for nodes, the range
+// requests that are open, the error the view accepts, and the rule that decides which nodes to load
+// next and which to drop to make room. Nodes of different contexts are never shared.
 
 const TARGET_ERROR = 2.0; // in pixels: the error does not go lower than this if the view reaches it
 const MAX_CACHE_SIZE = 512 * (1 << 20); // bytes of nodes kept (an estimate: see Bm3dMesh)
-export const MAX_PENDING = 3; // nodes being loaded at the same time
+
+// The limits on requests, in one place. A browser keeps at most 6 connections open to a host over
+// HTTP/1.1, and the requests for nodes are not the only ones the page makes, so the number of range
+// requests for nodes that are open at the same time stays at most 6 (a node asks for one request,
+// or two when its texture is not next to its payload in the file). Nodes are not limited: as many
+// are started as the free requests allow, at most NODES_PER_UPDATE in one update of the cache, which
+// is also how many the traversal lists. An application does not change them; a test that measures
+// them does, through `limits` of the context (`object.geometry.instance.context.limits`).
+export const MAX_OPEN_REQUESTS = 6;
+export const NODES_PER_UPDATE = 6;
+
+function aborted(signal) {
+	return signal.reason || new DOMException('The request was aborted', 'AbortError');
+}
+
+/**
+ * The range requests for nodes that are open on one context. `used` counts those that are open and
+ * those that a node reserved when it started; a request that cannot get a slot waits for one.
+ * `limits.openRequests` is read each time, so that a change applies at once; it is never below 2,
+ * the requests of one node, which would otherwise never fit.
+ */
+export class RequestSlots {
+	constructor(limits) {
+		this.limits = limits;
+		this.used = 0;
+		this.waiting = [];
+	}
+
+	get limit() {
+		return Math.max(2, this.limits.openRequests);
+	}
+
+	get free() {
+		return Math.max(0, this.limit - this.used);
+	}
+
+	/** Takes `count` slots now, for a node that was checked to fit (`free`). */
+	reserve(count) {
+		this.used += count;
+	}
+
+	/** Takes one slot: at once when there is one and nobody waits before, else when one is given back. */
+	acquire(signal) {
+		if (signal && signal.aborted) return Promise.reject(aborted(signal));
+		if (!this.waiting.length && this.used < this.limit) {
+			this.used++;
+			return Promise.resolve();
+		}
+		return new Promise((resolve, reject) => {
+			const waiter = { resolve, signal };
+			if (signal) {
+				waiter.stop = () => {
+					this.waiting.splice(this.waiting.indexOf(waiter), 1);
+					reject(aborted(signal));
+				};
+				signal.addEventListener('abort', waiter.stop, { once: true });
+			}
+			this.waiting.push(waiter);
+		});
+	}
+
+	/** Gives `count` slots back (default one) and lets the requests that wait have them, the first to wait first. */
+	release(count = 1) {
+		this.used -= count;
+		while (this.waiting.length && this.used < this.limit) {
+			const waiter = this.waiting.shift();
+			if (waiter.stop) waiter.signal.removeEventListener('abort', waiter.stop);
+			this.used++;
+			waiter.resolve();
+		}
+	}
+}
+
+/**
+ * The slots one node asked for when it started. Its first requests use the ones it reserved; a request that
+ * is made again (the retry of a failure) takes another one, and waits for it.
+ */
+export class SlotClaim {
+	constructor(slots, reserved) {
+		this.slots = slots;
+		this.reserved = reserved;
+		slots.reserve(reserved);
+	}
+
+	/**
+	 * Runs `read`, which starts a request (or asks the cache), holding a slot until it ends, however it ends.
+	 * The slot is taken before the first await, so that a node that is dropped right after it started is
+	 * already counted.
+	 */
+	async run(signal, read) {
+		if (this.reserved > 0) this.reserved--;
+		else await this.slots.acquire(signal);
+		try {
+			return await read();
+		} finally {
+			this.slots.release();
+		}
+	}
+
+	/** Gives back what the node reserved and did not use (it was dropped before its requests started). */
+	drop() {
+		this.slots.release(this.reserved);
+		this.reserved = 0;
+	}
+}
 
 export class GlContext {
 	constructor(gl) {
@@ -20,7 +124,9 @@ export class GlContext {
 		this.frame = 0; // the number of the frame being drawn, set by the host
 		this.cacheSize = 0;
 		this.candidates = [];
-		this.pending = 0;
+		this.pending = 0; // the nodes being loaded
+		this.limits = { openRequests: MAX_OPEN_REQUESTS, nodesPerUpdate: NODES_PER_UPDATE };
+		this.slots = new RequestSlots(this.limits);
 		this.maxCacheSize = MAX_CACHE_SIZE;
 		this.targetError = TARGET_ERROR;
 		this.currentError = TARGET_ERROR;
@@ -29,18 +135,31 @@ export class GlContext {
 	}
 
 	/**
-	 * Called after a frame, and whenever a node arrives: loads the candidate with the largest error
-	 * (the traversal listed those it wanted and does not have), dropping the nodes with the smallest
-	 * error to stay within the budget, as long as fewer than MAX_PENDING nodes are in flight.
+	 * Called after a frame, and whenever a node arrives: loads the candidates the traversal listed (the
+	 * nodes it wants and does not have), the one with the largest error first, dropping the nodes with the
+	 * smallest error to stay within the budget. A node is started when the requests it needs fit in the free
+	 * slots (see RequestSlots); one that does not fit waits, and no node with a smaller error goes before it.
 	 */
 	updateCache() {
-		let best = null;
-		for (const candidate of this.candidates) {
-			if (candidate.mesh.status[candidate.id] === 0 && (!best || candidate.error > best.error)) best = candidate;
-		}
+		const candidates = this.candidates.sort((a, b) => b.error - a.error);
 		this.candidates = [];
-		if (!best) return;
+		let started = 0;
+		for (const candidate of candidates) {
+			const { mesh, id } = candidate;
+			if (started === this.limits.nodesPerUpdate) return;
+			if (mesh.status[id] !== 0) continue; // listed twice, or loaded since
+			if (!this.makeRoom(candidate)) return;
+			if (this.slots.free < mesh.requestCount(id)) return;
+			mesh.request(this, id, candidate.instance);
+			started++;
+		}
+	}
 
+	/**
+	 * Drops the nodes with the smallest error until the budget has room for `candidate`. False when there is
+	 * nothing to drop, or only nodes the current frame needs more than the candidate.
+	 */
+	makeRoom(candidate) {
 		while (this.cacheSize > this.maxCacheSize) {
 			let worst = null;
 			for (const mesh of this.meshes) {
@@ -48,14 +167,10 @@ export class GlContext {
 					if (mesh.status[i] === 1 && (!worst || mesh.errors[i] < worst.error)) worst = { error: mesh.errors[i], frame: mesh.frames[i], mesh, id: i };
 				}
 			}
-			// Nothing to drop, or only nodes the current frame needs more than the candidate
-			if (!worst || (worst.error >= best.error && worst.frame === best.frame)) return;
+			if (!worst || (worst.error >= candidate.error && worst.frame === candidate.frame)) return false;
 			worst.mesh.release(this, worst.id);
 		}
-
-		if (this.pending < MAX_PENDING) {
-			best.mesh.request(this, best.id, best.instance);
-		}
+		return true;
 	}
 }
 

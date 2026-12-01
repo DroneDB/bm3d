@@ -13,7 +13,6 @@ import { matInv, matMul } from './math.js';
 import { PriorityQueue } from './priority-queue.js';
 import { ABSENT, Bm3dMesh, READY } from './mesh.js';
 
-const MAX_PENDING_REQUESTS = 3; // nodes asked for in one traversal
 const MAX_BLOCKED = 3;
 const DRAW_BUDGET = 5 * (1 << 20); // vertices (about) drawn in a frame
 
@@ -184,7 +183,7 @@ export class Instance {
 		while (t.visitQueue.size && t.nblocked < MAX_BLOCKED) {
 			const error = t.visitQueue.error[0];
 			const node = t.visitQueue.pop();
-			if (requested < MAX_PENDING_REQUESTS && mesh.status[node] === ABSENT && mesh.isAvailable(node)) {
+			if (requested < t.context.limits.nodesPerUpdate && mesh.status[node] === ABSENT && mesh.isAvailable(node)) {
 				t.context.candidates.push({ id: node, instance: t, mesh, frame: t.context.frame, error });
 				requested++;
 			}

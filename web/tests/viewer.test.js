@@ -103,7 +103,7 @@ describe('the traversal', () => {
 		const context = getContext(instance.gl);
 		look(instance, 4);
 		expect(context.candidates.map((c) => c.id)).toContain(0);
-		expect(context.candidates.length).toBeLessThanOrEqual(3);
+		expect(context.candidates.length).toBeLessThanOrEqual(context.limits.nodesPerUpdate);
 		for (const candidate of context.candidates) expect(candidate.mesh.status[candidate.id]).toBe(0);
 	});
 
@@ -239,7 +239,7 @@ describe('Bm3dObject', () => {
 
 		setTargetError(renderer.getContext(), 2);
 		draw(); // the same camera
-		expect(context.pending).toBe(1);
+		expect(context.pending).toBe(2); // both nodes below the root
 		object.dispose();
 	});
 
