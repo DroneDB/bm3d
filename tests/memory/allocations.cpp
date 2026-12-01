@@ -5,8 +5,15 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <new>
+#include <string>
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace {
 
@@ -69,6 +76,35 @@ namespace bm3dtest {
 uint64_t allocatedBytes() { return allocated.load(); }
 uint64_t peakAllocatedBytes() { return peak.load(); }
 void resetPeakAllocatedBytes() { peak.store(allocated.load()); }
+
+bool resetPeakResidentBytes() {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    return false;
+#elif defined(__linux__)
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+    return false;
+#endif
+#endif
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+    std::ofstream reset("/proc/self/clear_refs");
+    reset << "5" << std::flush;
+    return bool(reset) && peakResidentBytes() > 0;
+#else
+    return false;
+#endif
+}
+
+uint64_t peakResidentBytes() {
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line))
+        if (line.compare(0, 6, "VmHWM:") == 0)
+            return std::stoull(line.substr(6)) * 1024;
+    return 0;
+}
 
 void failAllocationAfter(long count) { failAfter = count; }
 void failAllocations() { failEvery = true; }

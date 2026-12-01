@@ -16,8 +16,8 @@
 #include <set>
 #include <utility>
 
-#include <vcg/space/rect_packer.h>
-
+#include "rect_packing.h"
+#include "repeat_runs.h"
 #include "tmesh.h"
 #include "texel_blanking.h"
 #include "../common/error.h"
@@ -360,63 +360,40 @@ struct TextureRect {
 	int x = 0, y = 0, width = 0, height = 0;
 };
 
-//How the texels of one chart are got, as chartRects placed it: the rectangles it is made of in the
-//order they are read, and where they go in the chart
+//How the texels of one chart are got, as chartRects placed it
 struct ChartReads {
-	//the texels of the rectangle cut from the level
 	enum class Kind {
-		Rectangle, //one piece, the chart
-		Repeated,  //the texture repeated as a tile at its size: a piece for each piece of each repeat
+		Rectangle, //the rectangle cut from the level
+		Repeated,  //the texture repeated as a tile at its size
 		Averaged   //the texture made smaller to the repeat of the chart, which is read once for the node
 	};
-	struct Piece {
-		TextureRect from; //of the texture (Rectangle and Repeated) or of its smaller repeat (Averaged)
-		int x = 0, y = 0; //where it goes in the chart
-	};
 	Kind kind = Kind::Rectangle;
-	int width = 0, height = 0;
-	std::vector<Piece> pieces;
 	//Averaged: the whole texture is read when it is the first chart of the node to use this repeat,
-	//and made smaller to `period`, whose key the other charts find it by
+	//and made smaller to the period of the chart; the other charts find it by its key
 	bool readsWholeTexture = false;
 	TextureRect wholeTexture;
-	vcg::Point2i period;
 	std::pair<int, std::pair<int, int>> repeatKey;
 };
 
-//The reads of chart `chart`; `repeats` holds the smaller repeats that earlier charts of the node read
+//How chart `chart` is read; `repeats` holds the smaller repeats that earlier charts of the node read
 ChartReads planChartReads(const Charts &charts, const ChartRects &rects, size_t chart, const TexAtlas &atlas, int level,
                           std::set<std::pair<int, std::pair<int, int>>> &repeats) {
 	ChartReads reads;
-	const int source = charts.texture[chart];
-	const vcg::Point2i &o = rects.origins[chart];
-	const vcg::Point2i &s = rects.sizes[chart];
-	reads.width = s[0];
-	reads.height = s[1];
-	if(!rects.wrapped[chart]) {
-		reads.pieces.push_back({{source, o[0], o[1], s[0], s[1]}, 0, 0});
+	if(!rects.wrapped[chart])
 		return reads;
-	}
-
+	const int source = charts.texture[chart];
 	const vcg::Point2i &period = rects.periods[chart];
 	const int w = atlas.width(source, level);
 	const int h = atlas.height(source, level);
 	if(period[0] == w && period[1] == h) {
 		reads.kind = ChartReads::Kind::Repeated;
-		forEachRepeatedPiece(period, o[0], o[1], s[0], s[1], [&](int tx, int ty, int sx, int sy, int columns, int rows) {
-			reads.pieces.push_back({{source, sx, sy, columns, rows}, tx, ty});
-		});
 		return reads;
 	}
 	//the repeat made smaller: the whole texture, averaged down once for the charts of the node
 	reads.kind = ChartReads::Kind::Averaged;
-	reads.period = period;
 	reads.repeatKey = std::make_pair(source, std::make_pair(period[0], period[1]));
 	reads.readsWholeTexture = repeats.insert(reads.repeatKey).second;
 	reads.wholeTexture = {source, 0, 0, w, h};
-	forEachRepeatedPiece(period, o[0], o[1], s[0], s[1], [&](int tx, int ty, int sx, int sy, int columns, int rows) {
-		reads.pieces.push_back({{source, sx, sy, columns, rows}, tx, ty});
-	});
 	return reads;
 }
 
@@ -443,11 +420,10 @@ bool packRects(const std::vector<vcg::Point2i> &sizes, Packing &packing) {
 			if(s[0] >= maxSize[0] || s[1] >= maxSize[1])
 				too_large = true;
 		}
-		if(too_large) { //TODO the packer should simply return false
+		if(too_large) {
 			continue;
 		}
-		packing.mapping.clear(); //TODO this should be done inside the packer
-		if(vcg::RectPacker<float>::PackInt(sizes, maxSize, packing.mapping, packing.finalSize))
+		if(packRectangles(sizes, maxSize, packing.mapping, packing.finalSize))
 			return true;
 	}
 	return false;
@@ -564,32 +540,49 @@ void nodeError(TMesh &mesh, const vcg::Point2i &storedSize, bool simplified, Nod
 namespace {
 
 //A read of the pyramid: the part of a rectangle that is in one tile, and where it goes in what is drawn
-//of it (the chart, or the whole texture that is made smaller for it). The reads are known before any
-//texel is: a thread plans them, the thread that builds asks the cache for the tiles in that order,
-//and a thread draws the charts from the tiles.
+//of it (the chart, or the whole texture that is made smaller for it), so many times from left to right and from the
+//top down, a period of the chart apart. The reads are known before any texel is: a thread plans them, the
+//thread that builds asks the cache for the tiles in that order, and a thread draws the charts from the tiles.
 struct TextureReadStep {
 	size_t entry = 0;  //the chart it is for, in TexturePlan::chartReads
 	TextureRect from;
 	int x = 0, y = 0;
+	int columns = 1, rows = 1;
 	bool last = false; //the last of the chart
 };
 
-//Adds the reads of the rectangle `from` that goes to (x, y), tile by tile in the order of the tiles, rows first
-void addReadSteps(const TextureRect &from, int x, int y, size_t entry, int tileSide, std::vector<TextureReadStep> &steps) {
+//Adds the reads of the rectangle `from` that goes where `like` says, tile by tile in the order of the tiles, rows first
+void addReadSteps(const TextureRect &from, const TextureReadStep &like, int tileSide, std::vector<TextureReadStep> &steps) {
 	const auto endOf = [tileSide](int at, int end) { return std::min(end, (at / tileSide + 1) * tileSide); };
 	for(int row = from.y; row < from.y + from.height;) {
 		const int nextRow = endOf(row, from.y + from.height);
 		for(int column = from.x; column < from.x + from.width;) {
 			const int nextColumn = endOf(column, from.x + from.width);
-			TextureReadStep step;
-			step.entry = entry;
+			TextureReadStep step = like;
 			step.from = {from.texture, column, row, nextColumn - column, nextRow - row};
-			step.x = x + (column - from.x);
-			step.y = y + (row - from.y);
+			step.x = like.x + (column - from.x);
+			step.y = like.y + (row - from.y);
 			steps.push_back(step);
 			column = nextColumn;
 		}
 		row = nextRow;
+	}
+}
+
+//Adds the reads of a chart that repeats its texture at its size: the pieces of each repeat, row by row
+void addRepeatSteps(int texture, const vcg::Point2i &period, const vcg::Point2i &origin, const vcg::Point2i &size, size_t entry,
+                    int tileSide, std::vector<TextureReadStep> &steps) {
+	const std::vector<RepeatRun> columns = repeatRuns(period[0], origin[0], size[0]);
+	for(const RepeatRun &row: repeatRuns(period[1], origin[1], size[1])) {
+		for(const RepeatRun &column: columns) {
+			TextureReadStep like;
+			like.entry = entry;
+			like.x = column.start;
+			like.y = row.start;
+			like.columns = column.count;
+			like.rows = row.count;
+			addReadSteps({texture, column.source, row.source, column.length, row.length}, like, tileSide, steps);
+		}
 	}
 }
 
@@ -614,8 +607,9 @@ struct TexturePlan {
 	std::vector<std::pair<size_t, ChartReads>> chartReads;
 	//the reads of all of them, in order
 	std::vector<TextureReadStep> steps;
-	//the node texture and the copy that is turned over, and the textures that are made smaller for the charts
-	//that repeat them, each whole and as it is made
+	int tileSide = 0;
+	//the node texture and the copy that is turned over, the textures that are made smaller for the charts
+	//that repeat them, each whole and as it is made, and the reads
 	uint64_t canvasBytes = 0;
 };
 
@@ -624,6 +618,7 @@ std::shared_ptr<const TexturePlan> NodeTextureBaker::plan(TMesh &mesh, int level
 	auto planned = std::make_shared<TexturePlan>();
 	TexturePlan &plan = *planned;
 	plan.level = level;
+	plan.tileSide = atlas_.side;
 	plan.simplified = simplified;
 	plan.charts = findCharts(mesh, warnings);
 	plan.plainChart = std::any_of(mesh.face.begin(), mesh.face.end(),
@@ -666,18 +661,27 @@ std::shared_ptr<const TexturePlan> NodeTextureBaker::plan(TMesh &mesh, int level
 	for(size_t entry = 0; entry < plan.chartReads.size(); entry++) {
 		const ChartReads &reads = plan.chartReads[entry].second;
 		const size_t first = plan.steps.size();
-		if(reads.kind != ChartReads::Kind::Averaged) {
-			for(const ChartReads::Piece &piece: reads.pieces)
-				addReadSteps(piece.from, piece.x, piece.y, entry, atlas_.side, plan.steps);
+		const size_t chart = plan.chartReads[entry].first;
+		const int texture = plan.charts.texture[chart];
+		const vcg::Point2i &origin = plan.rects.origins[chart];
+		const vcg::Point2i &size = plan.rects.sizes[chart];
+		const vcg::Point2i &period = plan.rects.periods[chart];
+		TextureReadStep like;
+		like.entry = entry;
+		if(reads.kind == ChartReads::Kind::Rectangle) {
+			addReadSteps({texture, origin[0], origin[1], size[0], size[1]}, like, atlas_.side, plan.steps);
+		} else if(reads.kind == ChartReads::Kind::Repeated) {
+			addRepeatSteps(texture, period, origin, size, entry, atlas_.side, plan.steps);
 		} else if(reads.readsWholeTexture) {
-			addReadSteps(reads.wholeTexture, 0, 0, entry, atlas_.side, plan.steps);
+			addReadSteps(reads.wholeTexture, like, atlas_.side, plan.steps);
 			largestWhole = std::max(largestWhole, imageBytes(vcg::Point2i(reads.wholeTexture.width, reads.wholeTexture.height)));
-			smallerRepeats += imageBytes(reads.period);
+			smallerRepeats += imageBytes(period);
 		}
 		if(plan.steps.size() > first)
 			plan.steps.back().last = true;
 	}
-	plan.canvasBytes = 2 * imageBytes(plan.packing.finalSize) + largestWhole + smallerRepeats;
+	plan.canvasBytes = 2 * imageBytes(plan.packing.finalSize) + largestWhole + smallerRepeats +
+	                   plan.steps.size() * sizeof(TextureReadStep);
 	return planned;
 }
 
@@ -689,19 +693,19 @@ public:
 
 	const TexturePlan &plan() const { return *plan_; }
 
-	//Draws the next reads of the plan, whose tiles are all done, and lets go of each tile as it is drawn:
-	//the cache may have spilled it meanwhile
-	void draw(std::vector<TileRead> &reads) {
+	//Draws the next reads of the plan from their tiles, which are all done, and lets go of each tile as it is
+	//drawn: the cache may have spilled it meanwhile
+	void draw(std::vector<Tile> &tiles) {
 		start();
-		for(TileRead &read: reads) {
+		for(Tile &tile: tiles) {
 			const TextureReadStep &step = plan_->steps[step_++];
 			drawChartsBefore(step.entry);
-			const auto &[chart, chartReads] = plan_->chartReads[step.entry];
-			if(chartReads.kind == ChartReads::Kind::Averaged)
-				drawWhole(chartReads, step, read);
+			const auto &[chart, reads] = plan_->chartReads[step.entry];
+			if(reads.kind == ChartReads::Kind::Averaged)
+				drawWhole(reads, plan_->rects.periods[chart], step, tile.pixels.get());
 			else if(chart < plan_->packing.mapping.size())
-				read.drawInto(image_, plan_->packing.mapping[chart][0] + step.x, plan_->packing.mapping[chart][1] + step.y);
-			read.uses.clear();
+				drawRepeats(plan_->packing.mapping[chart], plan_->rects.periods[chart], step, tile.pixels.get());
+			tile = Tile();
 		}
 	}
 
@@ -727,13 +731,26 @@ private:
 		image_.fill(Image::rgb(127, 127, 127));
 	}
 
-	//Draws the tile in the whole texture, which is made smaller with the last of them
-	void drawWhole(const ChartReads &reads, const TextureReadStep &step, const TileRead &read) {
+	//Draws the part of the tile that the step reads at (x, y)
+	void drawStep(Image &target, int x, int y, const TextureReadStep &step, const Image &tile) const {
+		const int side = plan_->tileSide;
+		target.draw(x, y, tile, step.from.x % side, step.from.y % side, step.from.width, step.from.height);
+	}
+
+	//Draws the part of the tile in a chart, as many times as the step says
+	void drawRepeats(const vcg::Point2i &corner, const vcg::Point2i &period, const TextureReadStep &step, const Image &tile) {
+		for(int row = 0; row < step.rows; row++)
+			for(int column = 0; column < step.columns; column++)
+				drawStep(image_, corner[0] + step.x + column * period[0], corner[1] + step.y + row * period[1], step, tile);
+	}
+
+	//Draws the part of the tile in the whole texture, which is made smaller with the last of them
+	void drawWhole(const ChartReads &reads, const vcg::Point2i &period, const TextureReadStep &step, const Image &tile) {
 		if(whole_.isNull())
 			whole_ = Image(reads.wholeTexture.width, reads.wholeTexture.height);
-		read.drawInto(whole_, step.x, step.y);
+		drawStep(whole_, step.x, step.y, step, tile);
 		if(step.last) {
-			smallerRepeats_.emplace(reads.repeatKey, whole_.downscaled(reads.period[0], reads.period[1]));
+			smallerRepeats_.emplace(reads.repeatKey, whole_.downscaled(period[0], period[1]));
 			whole_ = Image();
 		}
 	}
@@ -747,8 +764,12 @@ private:
 				continue;
 			const Image &repeat = smallerRepeats_.at(reads.repeatKey);
 			const vcg::Point2i &corner = plan_->packing.mapping[chart];
-			for(const ChartReads::Piece &piece: reads.pieces)
-				image_.draw(corner[0] + piece.x, corner[1] + piece.y, repeat, piece.from.x, piece.from.y, piece.from.width, piece.from.height);
+			const vcg::Point2i &origin = plan_->rects.origins[chart];
+			const vcg::Point2i &size = plan_->rects.sizes[chart];
+			forEachRepeatedPiece(plan_->rects.periods[chart], origin[0], origin[1], size[0], size[1],
+			                     [&](int tx, int ty, int sx, int sy, int columns, int rows) {
+				image_.draw(corner[0] + tx, corner[1] + ty, repeat, sx, sy, columns, rows);
+			});
 		}
 	}
 
@@ -771,38 +792,42 @@ TextureDrawing NodeTextureBaker::draw(const std::shared_ptr<const TexturePlan> &
 	const uint64_t partBytes = budget.limit() / uint64_t(workers.threads());
 	const std::vector<TextureReadStep> &steps = plan->steps;
 	for(size_t next = 0; next < steps.size();) {
-		//the reads of this part, and the bytes of their tiles, each counted once
+		//the reads of this part, and the bytes of their tiles, each counted once, and of the list of them
 		std::set<TexAtlas::Index> tiles;
 		uint64_t bytes = 0;
 		size_t end = next;
 		for(; end < steps.size(); end++) {
 			const TextureRect &from = steps[end].from;
-			if(tiles.count(atlas_.tileIndex(from.texture, plan->level, from.x, from.y)))
-				continue;
-			const uint64_t tile = atlas_.tileBytes(from.texture, plan->level, from.x, from.y);
-			if(end > next && (tile > partBytes || bytes > partBytes - tile))
+			const TexAtlas::Index index = atlas_.tileIndex(from.texture, plan->level, from.x, from.y);
+			const uint64_t more = sizeof(Tile) +
+				(tiles.count(index) ? 0 : atlas_.tileBytes(from.texture, plan->level, from.x, from.y));
+			if(end > next && (more > partBytes || bytes > partBytes - more))
 				break;
-			tiles.insert(atlas_.tileIndex(from.texture, plan->level, from.x, from.y));
-			bytes += tile;
+			tiles.insert(index);
+			bytes += more;
 		}
 
 		const ByteBudget::Hold hold = budget.reserve(bytes);
 		const ByteBudget::Own ownPart(budget, bytes);
-		std::vector<TileRead> reads;
+		std::vector<Tile> read;
+		read.reserve(end - next);
 		std::vector<TaskHandle> after = {drawing.drawn};
 		{
 			ProfileScope timed(profile_, ProfilePhase::TileReads);
+			std::set<const void *> seen;
+			TexAtlas::Index before(-1, -1, -1);
 			for(; next < end; next++) {
 				const TextureRect &from = steps[next].from;
-				reads.push_back(atlas_.plan(from.texture, plan->level, from.x, from.y, from.width, from.height, hold));
-				if(reads.back().uses.empty())
-					throw Error("a node reads a texture that the model does not have");
-				reads.back().addTasks(after);
+				const TexAtlas::Index index = atlas_.tileIndex(from.texture, plan->level, from.x, from.y);
+				//asking again for the tile that was asked for last changes nothing in the cache
+				read.push_back(index == before ? read.back() : atlas_.getTile(index, hold));
+				read.back().addTask(seen, after);
+				before = index;
 			}
 		}
-		drawing.drawn = workers.submit([canvas = drawing.canvas, reads = std::move(reads), hold, profile = profile_]() mutable {
+		drawing.drawn = workers.submit([canvas = drawing.canvas, read = std::move(read), hold, profile = profile_]() mutable {
 			ProfileScope timed(profile, ProfilePhase::TileReads);
-			canvas->draw(reads);
+			canvas->draw(read);
 			return true;
 		}, after);
 	}

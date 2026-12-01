@@ -15,6 +15,12 @@ uint64_t allocatedBytes();
 uint64_t peakAllocatedBytes();
 void resetPeakAllocatedBytes();
 
+// The most memory of the process that was resident since the last resetPeakResidentBytes, whoever allocated it: the
+// number the system keeps. False when it cannot be told, or means nothing (the sanitizers keep memory of
+// their own, in proportion to what the program has, and do not give it back).
+bool resetPeakResidentBytes();
+uint64_t peakResidentBytes();
+
 // The allocations of the calling thread fail (std::bad_alloc) after `count` of them succeeded, one time
 // or every time, until allowAllocations
 void failAllocationAfter(long count);

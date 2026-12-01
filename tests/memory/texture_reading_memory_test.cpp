@@ -15,6 +15,9 @@
 #include "allocations.h"
 #include "build/build_workers.h"
 #include "build/texpyramid.h"
+#include "common/error.h"
+#include "io/image/image_decoder.h"
+#include "model_files.h"
 #include "pictures.h"
 #include "temp_dir.h"
 
@@ -80,11 +83,80 @@ TEST_P(TextureReadingMemory, theTexturesInFlightAreHeldToTheirDecodedSize) {
     EXPECT_GT(parallel.measured, serial.measured + kPixels / 2) << "more than one was read at a time";
 }
 
+#ifdef BM3D_WITH_TIFF
+// Writes a TIFF whose header says that it has more pixels than a memory holds
+void writeLyingTiff(const fs::path& file) {
+    TiffSpec spec;
+    spec.width = spec.height = 32;
+    spec.bitsPerSample = 8;
+    spec.samplesPerPixel = 3;
+    spec.deflate = false;
+    writeRawTiff(file, spec, std::vector<double>(32 * 32 * 3, 100));
+    std::string bytes = readBinaryFile(file);
+    const auto number = [&](size_t at, int size) {
+        uint32_t value = 0;
+        for (int k = 0; k < size; k++)
+            value |= uint32_t(uint8_t(bytes[at + size_t(k)])) << (8 * k);
+        return value;
+    };
+    ASSERT_EQ(bytes.substr(0, 2), "II");
+    const size_t directory = number(4, 4);
+    int patched = 0;
+    for (uint32_t entry = 0; entry < number(directory, 2); entry++) {
+        const size_t at = directory + 2 + 12 * size_t(entry);
+        if (number(at, 2) != 256 && number(at, 2) != 257)  // ImageWidth and ImageLength
+            continue;
+        bytes[at + 2] = 4;  // a 32 bit number
+        bytes[at + 3] = 0;
+        for (int k = 0; k < 4; k++)
+            bytes[at + 8 + size_t(k)] = char(k == 3 ? 0x00 : 0xff);
+        patched++;
+    }
+    ASSERT_EQ(patched, 2);
+    writeBinaryFile(file, bytes);
+}
+
+TEST(TextureReadingMemoryOfLies, aHeaderThatSaysMoreThanTheFileHasDoesNotLetTheOthersTakeMore) {
+    TempDir dir;
+    writeJpeg(dir.file("t.jpg"), makeRaster(kSide, kSide, 3, [](int band, int x, int) { return double(band * 40 + x / 512); }));
+    writeLyingTiff(dir.file("lie.tif"));
+    if (HasFatalFailure())
+        return;
+    ImageCost cost;
+    ASSERT_TRUE(measureImage(pathToUtf8(dir.file("lie.tif")), cost));
+    ASSERT_GT(cost.pixels, uint64_t(1) << 40) << "the header is believed until the file is decoded";
+    std::vector<LoadTexture> textures(kTextures, LoadTexture(pathToUtf8(dir.file("t.jpg"))));
+    const Peaks honest = readTextures(dir, textures, kThreads, kCache);
+    const Peaks serial = readTextures(dir, textures, 1, kCache);
+    for (size_t place : {size_t(0), textures.size() / 2, textures.size()}) {
+        std::vector<LoadTexture> mine = textures;
+        mine.insert(mine.begin() + std::ptrdiff_t(place), LoadTexture(pathToUtf8(dir.file("lie.tif"))));
+        TexAtlas atlas;
+        atlas.cache_max = kCache;
+        atlas.storage_prefix = pathToUtf8(dir.file("tiles"));
+        BuildWorkers workers(kThreads, kThreadMemory);
+        atlas.executor = &workers.executor;
+        atlas.budget = &workers.budget;
+        const uint64_t before = allocatedBytes();
+        resetPeakAllocatedBytes();
+        try {
+            atlas.addTextures(mine);
+            ADD_FAILURE() << "it was read";
+        } catch (const Error& e) {
+            EXPECT_NE(std::string(e.what()).find("lie.tif"), std::string::npos) << e.what();
+        }
+        EXPECT_LE(peakAllocatedBytes() - before, serial.measured + serial.measured / 4 + kThreads * kThreadMemory) << "at " << place;
+        EXPECT_EQ(atlas.readingLimit, honest.limit) << "at " << place;
+    }
+}
+#endif
+
 TEST_P(TextureReadingMemory, oneTextureIsReadHoweverLittleMemoryThereIs) {
     TempDir dir;
     writeJpeg(dir.file("t.jpg"), makeRaster(kSide, kSide, 3, [](int, int, int) { return 90.0; }));
+    writeJpeg(dir.file("mask.jpg"), makeRaster(kSide, kSide, 3, [](int, int, int) { return 255.0; }));
     const bool mask = GetParam() == Kind::Mask;
-    const std::vector<LoadTexture> textures(3, LoadTexture(pathToUtf8(dir.file("t.jpg")), mask ? pathToUtf8(dir.file("t.jpg")) + "" : std::string()));
+    const std::vector<LoadTexture> textures(3, LoadTexture(pathToUtf8(dir.file("t.jpg")), mask ? pathToUtf8(dir.file("mask.jpg")) : std::string()));
     const Peaks peaks = readTextures(dir, textures, kThreads, 1);
     EXPECT_GE(peaks.counted, kPixels);
 }

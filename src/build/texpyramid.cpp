@@ -10,6 +10,7 @@
 #include "../io/image/image_decoder.h"
 #include "../io/image/jpeg_codec.h"
 #include "../io/image/webp_codec.h"
+#include "build_workers.h"
 #include "texpyramid.h"
 
 using namespace bm3d::detail;
@@ -44,11 +45,15 @@ Tile Tile::of(Image image) {
 	return tile;
 }
 
+void Tile::addTask(std::set<const void *> &seen, std::vector<TaskHandle> &into) const {
+	if((!pixels.isDone() || pixels.failed()) && seen.insert(pixels.identity()).second)
+		into.push_back(pixels);
+}
+
 void TileRead::addTasks(std::vector<TaskHandle> &into) const {
 	std::set<const void *> seen;
 	for(const TileUse &use: uses)
-		if((!use.tile.pixels.isDone() || use.tile.pixels.failed()) && seen.insert(use.tile.pixels.identity()).second)
-			into.push_back(use.tile.pixels);
+		use.tile.addTask(seen, into);
 }
 
 uint64_t TileRead::tileBytes() const {
@@ -58,14 +63,10 @@ uint64_t TileRead::tileBytes() const {
 	return bytes;
 }
 
-void TileRead::drawInto(Image &image, int x, int y) const {
-	for(const TileUse &use: uses)
-		image.draw(x + use.x, y + use.y, use.tile.pixels.get(), use.sx, use.sy, use.w, use.h);
-}
-
 Image TileRead::compose() const {
 	Image image(width, height);
-	drawInto(image, 0, 0);
+	for(const TileUse &use: uses)
+		image.draw(use.x, use.y, use.tile.pixels.get(), use.sx, use.sy, use.w, use.h);
 	return image;
 }
 
@@ -94,7 +95,7 @@ void TexLevel::init(int t, TexAtlas* c, Image& texture, int _level = 0) {
 	}
 }
 
-TileRead TexLevel::plan(int rx, int ry, int rw, int rh, const ByteBudget::Hold &covered) {
+TileRead TexLevel::plan(int rx, int ry, int rw, int rh) {
 	int side = collection->side;
 
 	int sx = rx/side;
@@ -112,7 +113,7 @@ TileRead TexLevel::plan(int rx, int ry, int rw, int rh, const ByteBudget::Hold &
 			TexAtlas::Index index(tex, level, id);
 
 			TileUse use;
-			use.tile = collection->getTile(index, covered);
+			use.tile = collection->getTile(index);
 
 			use.x = std::max(0, x*side - rx); //target
 			use.y = std::max(0, y*side - ry);
@@ -181,9 +182,9 @@ void TexPyramid::init(int tex, TexAtlas *c, Image &texture) {
 	levels[0].init(tex, collection, texture, 0);
 }
 
-TileRead TexPyramid::plan(int level, int x, int y, int w, int h, const ByteBudget::Hold &covered) {
+TileRead TexPyramid::plan(int level, int x, int y, int w, int h) {
 	if(level < 0 || level >= (int)levels.size()) return TileRead();
-	return levels[level].plan(x, y, w, h, covered);
+	return levels[level].plan(x, y, w, h);
 }
 
 Image TexPyramid::read(int level, int x, int y, int w, int h) {
@@ -308,6 +309,24 @@ SampleHistogram TexAtlas::countSamples(const std::vector<LoadTexture> &textures,
 	return samples;
 }
 
+//The textures whose headers say that they take far more than the others do. What a header says is only known
+//to be true when the texture is decoded: one of them is decoded with no other in flight, and does not count
+//in what the others may take together.
+std::vector<bool> TexAtlas::outsizedTextures(const std::vector<TextureCost> &costs) const {
+	const uint64_t kFarMore = 16;
+	std::vector<uint64_t> sorted;
+	for(const TextureCost &cost: costs)
+		sorted.push_back(cost.pixels + cost.decoding);
+	std::sort(sorted.begin(), sorted.end());
+	const uint64_t median = sorted.empty() ? 0 : sorted[sorted.size() / 2];
+	//with a texture that is no larger than what a thread may hold anyway there is nothing to gain
+	const uint64_t usual = std::max(std::min(std::min(median, cache_max) * kFarMore, cache_max), BuildWorkers::kBytesPerThread);
+	std::vector<bool> outsized;
+	for(const TextureCost &cost: costs)
+		outsized.push_back(cost.pixels + cost.decoding > usual);
+	return outsized;
+}
+
 //The textures are decoded on the threads and given to the pyramid in the order of the files, which is
 //the order that decides what the cache spills
 void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
@@ -315,7 +334,11 @@ void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vec
 	//What one thread takes at most: the textures that are in the cache, up to its size, and the one it decodes,
 	//whose tiles then go to the cache while its pixels are still there
 	uint64_t serial = 0, cached = 0, largest = 0;
-	for(const TextureCost &cost: costs) {
+	const std::vector<bool> outsized = outsizedTextures(costs);
+	for(size_t i = 0; i < costs.size(); i++) {
+		const TextureCost &cost = costs[i];
+		if(outsized[i])
+			continue;
 		const uint64_t before = cached;
 		cached = std::min(cached + cost.pixels, cache_max);
 		serial = std::max(serial, std::max(before + cost.decoding, cached) + cost.pixels);
@@ -355,9 +378,10 @@ void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vec
 			return cache_size + growth + waiting + decoders.inUse();
 		};
 		decoded.makeRoom([&](uint64_t waiting) {
-			return bytes <= readingLimit && taken(waiting) <= readingLimit - bytes;
+			return !outsized[i] && bytes <= readingLimit && taken(waiting) <= readingLimit - bytes;
 		});
-		readingPeak = std::max(readingPeak, taken(decoded.bytes()) + bytes);
+		if(!outsized[i])
+			readingPeak = std::max(readingPeak, taken(decoded.bytes()) + bytes);
 		const ByteBudget::Hold hold = decoders.reserve(costs[i].decoding);
 		const LoadTexture file = textures[i];
 		decoded.push(workers().submit([file, toneMap, hold]() { return loadTexture(file, toneMap); }), costs[i].pixels);
@@ -366,9 +390,9 @@ void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vec
 	decoded.commitAll();
 }
 
-TileRead TexAtlas::plan(int tex, int level, int x, int y, int w, int h, const ByteBudget::Hold &covered) {
+TileRead TexAtlas::plan(int tex, int level, int x, int y, int w, int h) {
 	if(tex < 0 || tex >= (int)pyramids.size()) return TileRead();
-	return pyramids[tex].plan(level, x, y, w, h, covered);
+	return pyramids[tex].plan(level, x, y, w, h);
 }
 
 Image TexAtlas::read(int tex, int level, int x, int y, int w, int h) {

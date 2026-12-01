@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 #include "../common/build_profile.h"
@@ -33,6 +34,9 @@ struct Tile {
 	//A tile whose pixels are there
 	static Tile of(Image image);
 	uint64_t bytes() const { return uint64_t(4) * uint64_t(width) * uint64_t(height); }
+	//Adds the task that makes the tile to `into`, when it is not done, or failed: whoever reads tiles ends with the
+	//first failure of them whether it was there already or not. Once for the tiles that share `seen`.
+	void addTask(std::set<const void *> &seen, std::vector<TaskHandle> &into) const;
 };
 
 //The part of a tile a rectangle takes, and where it goes in the rectangle
@@ -51,15 +55,11 @@ public:
 	int height = 0;
 	std::vector<TileUse> uses;
 
-	//Adds the tasks that make the tiles to `into`: those that are not done, and those that failed, so that
-	//a task that reads the tiles ends with the first failure of them whether it was there already or not
+	//Adds the tasks that make the tiles to `into` (see Tile::addTask)
 	void addTasks(std::vector<TaskHandle> &into) const;
 	//The bytes of the tiles it reads, each counted every time
 	uint64_t tileBytes() const;
-	//Draws the rectangle, from tiles that are all done, with its corner at (x, y) of the image; what
-	//falls outside of the image is dropped
-	void drawInto(Image &image, int x, int y) const;
-	//The rectangle as an image of its own
+	//The rectangle, from tiles that are all done
 	Image compose() const;
 };
 
@@ -75,9 +75,8 @@ public:
 	//Makes this level of texture `tex` from its image and gives the tiles to the cache
 	void init(int tex, TexAtlas *c, Image& texture, int _level);
 	//The tiles the rectangle reads, which it asks of the cache in the order it needs them (this
-	//changes what the cache holds: the thread that builds does it), and a prune of the cache after.
-	//covered: see TexAtlas::getTile
-	TileRead plan(int x, int y, int w, int h, const ByteBudget::Hold &covered = ByteBudget::Hold());
+	//changes what the cache holds: the thread that builds does it), and a prune of the cache after
+	TileRead plan(int x, int y, int w, int h);
 	//The rectangle, when the tiles are made: plan() and then waiting for the tiles
 	Image read(int x, int y, int w, int h);
 	//this level, scale times the size of parent
@@ -92,7 +91,7 @@ public:
 	std::vector<TexLevel> levels;
 
 	void init(int tex, TexAtlas *c, Image &texture);
-	TileRead plan(int level, int x, int y, int w, int h, const ByteBudget::Hold &covered = ByteBudget::Hold());
+	TileRead plan(int level, int x, int y, int w, int h);
 	Image read(int level, int x, int y, int w, int h);
 	void buildLevel(int level, float scale);
 };
@@ -135,7 +134,7 @@ public:
 			}
 			return tex < i.tex;
 		}
-		bool operator==(const Index &i) {
+		bool operator==(const Index &i) const {
 			return level == i.level && index == i.index && tex == i.tex;
 		}
 	};
@@ -187,9 +186,10 @@ public:
 	//for: once for the stretch and once for the pyramid.
 	//The textures are read on several threads, and what that takes is at most an eighth more than it does with
 	//one (the cache and the texture that is decoded), and the limit of the budget: the size of each is told
-	//by its header before it is read. One is read in any case.
+	//by its header before it is read. One is read in any case, and one whose header says that it is far
+	//larger than the others is read alone.
 	bool addTextures(std::vector<LoadTexture> &filenames, bm3d::detail::WorkProgress *progress = nullptr);
-	TileRead plan(int tex, int level, int x, int y, int w, int h, const ByteBudget::Hold &covered = ByteBudget::Hold());
+	TileRead plan(int tex, int level, int x, int y, int w, int h);
 	Image read(int tex, int level, int x, int y, int w, int h);
 	//every texture at this level, scale times the size of the level below
 	void buildLevel(int level, float scale);
@@ -257,6 +257,7 @@ private:
 		bool lossless = false;
 	};
 
+	std::vector<bool> outsizedTextures(const std::vector<TextureCost> &costs) const;
 	SampleHistogram countSamples(const std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
 	                             const std::function<void()> &told);
 	void decodeTextures(std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,

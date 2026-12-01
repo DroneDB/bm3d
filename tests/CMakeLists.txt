@@ -97,6 +97,8 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/ordered_executor_test.cpp
     unit/obj_materials_test.cpp
     unit/progress_reporter_test.cpp
+    unit/rect_packing_test.cpp
+    unit/repeat_runs_test.cpp
     unit/scratch_errors_test.cpp
     unit/sha256_test.cpp
     unit/simplification_test.cpp

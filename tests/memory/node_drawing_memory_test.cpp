@@ -6,7 +6,11 @@
 // the budget of the threads, and the texture is the same as with a cache that holds them all.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <memory>
+#include <set>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -50,6 +54,23 @@ std::vector<Triangle> scatteredTriangles(int perTile) {
     return triangles;
 }
 
+// The node of these triangles, split along its seams as the builder does before it makes its texture
+std::unique_ptr<TMesh> meshOf(std::vector<Triangle> triangles) {
+    uint32_t size = uint32_t(triangles.size());
+    Soup soup(triangles.data(), &size, size);
+    TMesh mesh;
+    mesh.load(soup, ColorSource::Vertices);
+    std::unique_ptr<TMesh> split(new TMesh);
+    split->copyFrom(mesh);
+    VertexLayout layout;
+    layout.texCoords = true;
+    split->splitSeams(layout);
+    return split;
+}
+
+// The side of a square texture
+int rowOf(const std::vector<uint32_t>& pixels) { return int(std::lround(std::sqrt(double(pixels.size())))); }
+
 struct Baked {
     std::vector<uint32_t> pixels;
     uint64_t measured = 0;    // the most the program allocated while the node was drawn
@@ -58,10 +79,11 @@ struct Baked {
 };
 
 // The texture of the node `mesh` of a texture that does not fit in a cache of `cache` bytes
-Baked bake(const TempDir& dir, const std::vector<Triangle>& triangles, uint64_t cache, int threads, uint64_t threadMemory) {
+Baked bake(const TempDir& dir, const std::vector<Triangle>& triangles, uint64_t cache, int threads, uint64_t threadMemory,
+           int maxNodeTextureSide = 1024) {
     BuildWorkers workers(threads, threadMemory);
     NodeTextureBaker::Settings settings;
-    settings.maxNodeTextureSide = 1024;
+    settings.maxNodeTextureSide = maxNodeTextureSide;
     settings.maxMemory = cache;
     settings.scratchPrefix = pathToUtf8(dir.file("tiles"));
     settings.executor = &workers.executor;
@@ -71,20 +93,11 @@ Baked bake(const TempDir& dir, const std::vector<Triangle>& triangles, uint64_t 
     EXPECT_TRUE(baker.addTextures(textures));
     baker.beginLevel(0, 1.0f);
 
-    std::vector<Triangle> soupOf = triangles;
-    uint32_t size = uint32_t(soupOf.size());
-    Soup soup(soupOf.data(), &size, size);
-    TMesh mesh, split;
-    mesh.load(soup, ColorSource::Vertices);
-    split.copyFrom(mesh);
-    VertexLayout layout;
-    layout.texCoords = true;
-    split.splitSeams(layout);
-
+    const std::unique_ptr<TMesh> split = meshOf(triangles);
     Baked baked;
     const uint64_t before = allocatedBytes();
     resetPeakAllocatedBytes();
-    const NodeTexture texture = baker.bake(split, 0, false);
+    const NodeTexture texture = baker.bake(*split, 0, false);
     baked.measured = peakAllocatedBytes() - before;
     baked.budgetPeak = workers.budget.peak();
     baked.budgetLimit = workers.budget.limit();
@@ -117,22 +130,83 @@ TEST(NodeDrawingMemory, theTilesOfANodeThatReadsManyAreHeldInParts) {
     }
 }
 
-TEST(NodeDrawingMemory, packingANodeTakesWhatIsPackedAndNotTheContainer) {
-    // a chart that is long and thin: the container that it fits in, a square of 4384 texels, is marked with
-    // 77 MB of cells when all of them are filled, and the chart covers a few thousand
+TEST(NodeDrawingMemory, planningNodesOfLargeChartsOnManyThreadsTakesLittle) {
+    // charts over most of a texture of 6144 texels: a container of 8768 cells a side, 300 MB of them when each is
+    // marked, and 140 MB when only those that the chart covers are
     TempDir dir;
     writeJpeg(dir.file("t.jpg"), makeRaster(kSide, kSide, 3, [](int, int x, int) { return double(x % 200); }));
-    Triangle triangle = {};
-    const float corners[3][2] = {{0, 0}, {2500, 0}, {0, 4}};
-    for (int k = 0; k < 3; k++) {
-        triangle.vertices[k].v[0] = corners[k][0];
-        triangle.vertices[k].v[1] = corners[k][1];
-        triangle.vertices[k].t[0] = 0.1f + corners[k][0] / kSide;
-        triangle.vertices[k].t[1] = 0.1f + corners[k][1] / kSide;
+    NodeTextureBaker::Settings settings;
+    settings.scratchPrefix = pathToUtf8(dir.file("tiles"));
+    NodeTextureBaker baker(settings, Logger());
+    std::vector<LoadTexture> textures = {LoadTexture(pathToUtf8(dir.file("t.jpg")))};
+    ASSERT_TRUE(baker.addTextures(textures));
+    baker.beginLevel(0, 1.0f);
+
+    constexpr int kThreads = 8;
+    std::vector<Triangle> triangles;
+    for (int i = 0; i < 40; i++) {
+        Triangle triangle = {};
+        const float corners[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+        for (int k = 0; k < 3; k++) {
+            triangle.vertices[k].v[0] = corners[k][0] + float(i);
+            triangle.vertices[k].v[1] = corners[k][1];
+            triangle.vertices[k].t[0] = 0.02f + corners[k][0] * (i == 0 ? 0.95f : 0.001f);
+            triangle.vertices[k].t[1] = 0.02f + corners[k][1] * (i == 0 ? 0.95f : 0.001f);
+        }
+        triangle.tex = 0;
+        triangles.push_back(triangle);
     }
-    const Baked baked = bake(dir, {triangle}, 2 * kTileBytes, 1, 2 * kTileBytes);
-    EXPECT_FALSE(baked.pixels.empty());
-    EXPECT_LT(baked.measured, 8 * kTileBytes);
+    std::vector<std::unique_ptr<TMesh>> meshes;
+    for (int i = 0; i < kThreads; i++) {
+        meshes.push_back(meshOf(triangles));
+        (void)i;
+    }
+    const uint64_t before = allocatedBytes();
+    resetPeakAllocatedBytes();
+    const bool resident = resetPeakResidentBytes();
+    const uint64_t residentBefore = peakResidentBytes();
+    std::vector<std::shared_ptr<const TexturePlan>> plans(kThreads);
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; i++)
+        threads.emplace_back([&, i] { plans[size_t(i)] = baker.plan(*meshes[size_t(i)], 0, false, Logger()); });
+    for (std::thread& thread : threads)
+        thread.join();
+    EXPECT_LT(peakAllocatedBytes() - before, uint64_t(8) << 20);
+    if (resident) {
+        EXPECT_LT(peakResidentBytes() - residentBefore, uint64_t(32) << 20);
+    }
+}
+
+TEST(NodeDrawingMemory, aTextureOfAFewTexelsThatIsRepeatedAMillionTimesTakesWhatItsCanvasDoes) {
+    for (int side : {1, 2}) {
+        TempDir dir;
+        writeBmp(dir.file("t.jpg"), makeRaster(side, side, 3, [](int band, int x, int y) { return double(40 * band + 100 * x + 50 * y); }));
+        Triangle triangle = {};
+        const float corners[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+        for (int k = 0; k < 3; k++) {
+            triangle.vertices[k].v[0] = corners[k][0];
+            triangle.vertices[k].v[1] = corners[k][1];
+            for (int axis = 0; axis < 2; axis++)
+                triangle.vertices[k].t[axis] = 0.25f + corners[k][axis] * 1100;
+        }
+        std::vector<uint32_t> serial;
+        for (int threads : {1, 16}) {
+            resetPeakResidentBytes();
+            const Baked baked = bake(dir, {triangle}, 100 * kTileBytes, threads, 16 * kTileBytes, 0);
+            const uint64_t canvas = uint64_t(4) * uint64_t(side * 1100 + 3) * uint64_t(side * 1100 + 3);
+            // the canvas and its copy, the texels that are drawn (two bytes for each) and a little
+            EXPECT_LT(baked.measured, 3 * canvas + (uint64_t(4) << 20)) << side << " texels, " << threads << " threads";
+            if (serial.empty())
+                serial = baked.pixels;
+            EXPECT_EQ(baked.pixels, serial);
+        }
+        // the colours of the texture, repeated: the texels in the part that the triangle draws, whatever the one a repeat starts at
+        std::set<uint32_t> colours;
+        for (size_t y = 600 * size_t(side); y < 650 * size_t(side); y++)
+            for (size_t x = 50; x < 100; x++)
+                colours.insert(serial[y * size_t(rowOf(serial)) + x]);
+        EXPECT_EQ(colours.size(), size_t(side * side));
+    }
 }
 
 TEST(NodeDrawingMemory, aTextureThatANodeRepeatsIsReadInPartsToo) {
