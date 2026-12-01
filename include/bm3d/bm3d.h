@@ -22,7 +22,8 @@ enum class ErrorKind {
     InvalidArgument,
     // The input was read and the build failed after that (memory, disk, a model the format
     // cannot hold, a failure writing the output), or memory or scratch space ran out while the
-    // input was read. Nothing is left at the output path.
+    // input was read. Nothing is left at the output path, unless it was a callback that threw
+    // after the file had its name (see build()).
     BuildFailed,
 };
 
@@ -70,7 +71,7 @@ struct BuildOptions {
     // on the thread that called build(). The first report is the start of "reading-mesh"; the last
     // is the fraction 1 of "saving", made after the output has its name (and after the warnings
     // of the end of the build). An exception thrown by the function stops the build as one thrown
-    // by `logger` does. Empty: no reports, and the build does nothing to make them.
+    // by `logger` does (see build()). Empty: no reports, and the build does nothing to make them.
     std::function<void(const BuildProgress& progress)> progress;
 };
 
@@ -88,7 +89,9 @@ struct BuildResult {
 // Builds the model in `input` (.obj, .ply or .stl, with the textures its materials name) into
 // the file `output`, a .bm3d file of the version formatVersion() returns (docs/FORMAT.md). The
 // output is written under a temporary name in its folder, then renamed: it appears only when the
-// build succeeded, and an earlier file of that name is left alone when it fails. Throws Error.
+// build succeeded, and an earlier file of that name is left alone when it fails. The warnings of
+// the end of the build and the report of the fraction 1 come after the rename: when the function
+// that receives one of them throws, build() throws and the finished file stays. Throws Error.
 BuildResult build(const std::filesystem::path& input,
            const std::filesystem::path& output,
            const BuildOptions& options = {});

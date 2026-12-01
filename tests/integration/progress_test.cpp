@@ -172,38 +172,52 @@ TEST(BuildProgress, anArgumentThatIsRefusedReportsNothing) {
 }
 
 // The function that throws stops the build as one of the logger does: with an error of the library
-// that carries what was thrown, and without an output, whatever the report that throws
-TEST(BuildProgress, aFunctionThatThrowsStopsTheBuildWhereverItDoesAndLeavesNoOutput) {
+// that carries what was thrown. Nothing is left, and an earlier file is as it was, whatever the report
+// that throws, but the last: the file has its name then, is complete, and stays
+TEST(BuildProgress, aFunctionThatThrowsStopsTheBuildAndLeavesNoOutputUnlessItIsAlreadyMade) {
     TempDir dir;
     writeBinaryFile(dir.file("large.stl"), binaryStl(waveTriangles(100)));
     Seen all;
     bm3d::build(dir.file("large.stl"), dir.file("ref.bm3d"), options(all));
     ASSERT_GE(all.reports.size(), 6u);
+    const std::string complete = readBinaryFile(dir.file("ref.bm3d"));
+    ASSERT_FALSE(complete.empty());
     std::filesystem::remove(dir.file("ref.bm3d"));
 
-    // the first report, one in each phase, and the last: the one that says it is done
-    std::vector<size_t> where = {0, all.reports.size() - 1};
+    // the first report, one in each phase, the last before the one that says it is done, and that one
+    const size_t last = all.reports.size() - 1;
+    std::vector<size_t> where = {0, last - 1, last};
     for (const char* phase : {"reading-mesh", "building-levels", "saving"})
         for (size_t i = 1; i < all.reports.size(); i++)
             if (std::string(all.reports[i].phase) == phase) {
                 where.push_back(i);
                 break;
             }
-    for (const size_t stopAt : where) {
-        size_t seen = 0;
-        bm3d::BuildOptions o;
-        o.progress = [&](const bm3d::BuildProgress&) {
-            if (seen++ == stopAt)
-                throw std::runtime_error("the caller has had enough");
-        };
-        try {
-            bm3d::build(dir.file("large.stl"), dir.file("out.bm3d"), o);
-            ADD_FAILURE() << "the build did not stop at report " << stopAt;
-        } catch (const bm3d::Error& e) {
-            EXPECT_NE(std::string(e.what()).find("the caller has had enough"), std::string::npos) << e.what();
+    const std::string earlier = "an earlier file";
+    for (const bool hasEarlier : {false, true}) {
+        for (const size_t stopAt : where) {
+            const std::string what = "report " + std::to_string(stopAt) + (hasEarlier ? " with" : " without") + " an earlier file";
+            std::filesystem::remove(dir.file("out.bm3d"));
+            if (hasEarlier)
+                writeBinaryFile(dir.file("out.bm3d"), earlier);
+            size_t seen = 0;
+            bm3d::BuildOptions o;
+            o.progress = [&](const bm3d::BuildProgress&) {
+                if (seen++ == stopAt)
+                    throw std::runtime_error("the caller has had enough");
+            };
+            try {
+                bm3d::build(dir.file("large.stl"), dir.file("out.bm3d"), o);
+                ADD_FAILURE() << "the build did not stop at " << what;
+            } catch (const bm3d::Error& e) {
+                EXPECT_NE(std::string(e.what()).find("the caller has had enough"), std::string::npos) << e.what();
+            }
+            const std::string expected = stopAt == last ? complete : hasEarlier ? earlier : std::string();
+            EXPECT_TRUE(readBinaryFile(dir.file("out.bm3d")) == expected) << what;
+            EXPECT_EQ(fs::exists(dir.file("out.bm3d")), !expected.empty()) << what;
+            // and no scratch file
+            EXPECT_EQ(dir.list().size(), expected.empty() ? 1u : 2u) << what;
         }
-        EXPECT_FALSE(fs::exists(dir.file("out.bm3d"))) << "report " << stopAt;
-        EXPECT_EQ(dir.list(), std::vector<std::string>{"large.stl"}) << "report " << stopAt;
     }
 }
 

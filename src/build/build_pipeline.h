@@ -53,9 +53,9 @@ public:
 	//Builds the model in the file `input` into the file `output`. threads: the threads the build may
 	//keep busy, 0 for one per core. extraMetadata: the members to store in the metadata block after
 	//the ones bm3d writes. The output is written under another name and renamed when it is complete:
-	//nothing is left at its name when the build fails, and a file that was there is left alone,
-	//unless what fails is the warning or the report that comes after the file is made (the function
-	//that receives it throws), which takes the file this build made away too.
+	//nothing is left at its name when the build fails, and a file that was there is left alone. When
+	//the function that receives a warning or a report throws after that (the warnings of the end, the
+	//report that it is done), build() throws and the finished file stays.
 	//progress, when not empty, is told how far the build has got (see ProgressReporter); the last
 	//thing the build does is to tell it that it is done.
 	//Returns the origin the positions of the model are relative to (see InputOrigin).

@@ -196,19 +196,13 @@ InputOrigin BuildPipeline::build(const std::string &input, const std::string &ou
 		}
 	}
 
-	//The file is made. What is left to do is to tell the caller, and the caller may throw at any of
-	//it: then the build has failed and its file goes, as the contract of the build says nothing is
-	//left of a build that fails. The last thing is the report that it is done, so that no report
-	//of a build that is done comes before a warning that fails.
-	try {
-		for(const std::string &warning: policy.summary(attempt))
-			warn(logger_, warning);
-		run.progress.finish();
-	} catch(...) {
-		std::error_code ignored;
-		std::filesystem::remove(nativePath(output), ignored);
-		throw;
-	}
+	//The file is made, complete and under its name, where it may have replaced an earlier one. What is
+	//left to do is to tell the caller, who may throw at any of it: the file stays, because removing it
+	//would leave the caller with neither. The last thing is the report that it is done, so that no
+	//report of a build that is done comes before a warning that throws.
+	for(const std::string &warning: policy.summary(attempt))
+		warn(logger_, warning);
+	run.progress.finish();
 	return run.origin;
 }
 

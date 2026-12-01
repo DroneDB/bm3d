@@ -229,6 +229,16 @@ Told told(const std::function<void(size_t, const Attempt&, BuildPipeline::Run&)>
     return result;
 }
 
+// A wave whose triangles have a colour each, which gives a node of 32768 triangles more vertices than it
+// holds, and so a retry
+void writeManyColoursStl(const fs::path& file, const std::vector<bm3dtest::Triangle>& triangles = waveTriangles(128)) {
+    std::vector<uint16_t> attributes;
+    for (size_t i = 0; i < triangles.size(); i++)
+        attributes.push_back(uint16_t(0x8000 | (i * 7919 % 0x8000)));
+    writeBinaryFile(file, binaryStl(triangles, std::string("Materialise COLOR=") + char(200) + char(100) + char(50) + char(32),
+                                    attributes));
+}
+
 // One phase of work done: told as the stages tell it
 void work(BuildPipeline::Run& run, BuildPhase phase, int steps) {
     run.progress.begin(phase);
@@ -280,17 +290,19 @@ TEST(BuildPipelineProgress, theReportOfOneIsAfterTheSummaryWarningsOfARetry) {
     EXPECT_EQ(r.events[r.events.size() - 2].rfind("warning: built with nodes of", 0), 0u) << r.events[r.events.size() - 2];
 }
 
-// A warning at the end that throws, with the build done: no report of one, and no file
-TEST(BuildPipelineProgress, aWarningThatThrowsAfterTheFileIsMadeLeavesNoReportOfOneAndNoFile) {
+// A warning of the end that throws, after the file has replaced an earlier one: no report of one, the
+// build throws, and the new file stays
+TEST(BuildPipelineProgress, aSummaryWarningThatThrowsLeavesTheFinishedFileAndNoReportOfOne) {
     TempDir dir;
     const std::string output = pathToUtf8(dir.file("out.bm3d"));
+    writeTextFile(dir.file("out.bm3d"), "an earlier file");
     bool succeeded = true;
     const Told r = told(
         [&](size_t n, const Attempt&, BuildPipeline::Run& run) {
             work(run, BuildPhase::Saving, 2);
-            writeTextFile(output, "the file the build made");
             if (n == 0)
                 throw NodeTooLargeError("a node has too many vertices");
+            writeTextFile(dir.file("out.bm3d"), "the file the build made");
         },
         output,
         [](const std::string& message) {
@@ -301,7 +313,33 @@ TEST(BuildPipelineProgress, aWarningThatThrowsAfterTheFileIsMadeLeavesNoReportOf
     EXPECT_FALSE(succeeded);
     for (const auto& report : r.reports)
         EXPECT_LT(report.fraction, 1.0);
-    EXPECT_TRUE(dir.list().empty());
+    EXPECT_EQ(readBinaryFile(dir.file("out.bm3d")), "the file the build made");
+}
+
+// The same of a real build, and of the warning of the retry itself, which comes before there is a file
+TEST(BuildPipelineProgress, aLoggerThatThrowsInARealBuildLosesNoFile) {
+    TempDir dir;
+    writeManyColoursStl(dir.file("many.stl"));
+    BuildSettings settings;
+    settings.nodeFaces = 32768;
+    const std::string input = pathToUtf8(dir.file("many.stl"));
+    BuildPipeline(settings, nullptr).build(input, pathToUtf8(dir.file("ref.bm3d")), 2, {});
+    const std::string complete = readBinaryFile(dir.file("ref.bm3d"));
+
+    for (const bool atSummary : {false, true}) {
+        writeTextFile(dir.file("out.bm3d"), "an earlier file");
+        bool thrown = false;
+        const BuildPipeline pipeline(settings, [&](const std::string& message) {
+            if ((message.find("instead of 32768") != std::string::npos) == atSummary) {
+                thrown = true;
+                throw std::runtime_error("the logger refuses");
+            }
+        });
+        EXPECT_THROW(pipeline.build(input, pathToUtf8(dir.file("out.bm3d")), 2, {}), std::runtime_error);
+        EXPECT_TRUE(thrown);
+        EXPECT_TRUE(readBinaryFile(dir.file("out.bm3d")) == (atSummary ? complete : "an earlier file")) << atSummary;
+        EXPECT_EQ(dir.list().size(), 3u) << "many.stl, ref.bm3d, out.bm3d";
+    }
 }
 
 // The function of the caller that throws stops the build, and no file is left
@@ -339,13 +377,7 @@ TEST(BuildPipelineProgress, withoutAFunctionTheStagesGetNoSinkToTell) {
 // starts again from the first phase; the fraction goes on from where it was
 TEST(BuildPipelineProgress, aRealBuildThatIsTriedAgainReportsTheFirstPhaseAgainAndEndsAtOne) {
     TempDir dir;
-    const auto triangles = waveTriangles(128);
-    std::vector<uint16_t> attributes;
-    for (size_t i = 0; i < triangles.size(); i++)
-        attributes.push_back(uint16_t(0x8000 | (i * 7919 % 0x8000)));
-    writeBinaryFile(dir.file("many.stl"), binaryStl(triangles, std::string("Materialise COLOR=") + char(200) +
-                                                                   char(100) + char(50) + char(32),
-                                                    attributes));
+    writeManyColoursStl(dir.file("many.stl"));
     BuildSettings settings;
     settings.nodeFaces = 32768;
     std::vector<bm3d::BuildProgress> reports;
@@ -381,12 +413,7 @@ TEST(BuildPipelineRetries, theWarningOfSinglePrecisionPositionsIsGivenOnceWhatev
             c[1] = c[1] * 128 + 8179735.0f;
             c[2] = c[2] * 128 + 47.0f;
         }
-    std::vector<uint16_t> attributes;
-    for (size_t i = 0; i < triangles.size(); i++)
-        attributes.push_back(uint16_t(0x8000 | (i * 7919 % 0x8000)));
-    writeBinaryFile(dir.file("many.stl"), binaryStl(triangles, std::string("Materialise COLOR=") + char(200) +
-                                                                   char(100) + char(50) + char(32),
-                                                    attributes));
+    writeManyColoursStl(dir.file("many.stl"), triangles);
     BuildSettings settings;
     settings.nodeFaces = 32768;
     std::vector<std::string> warnings;

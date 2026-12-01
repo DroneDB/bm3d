@@ -41,7 +41,9 @@ Models with projected coordinates are built, models that repeat a texture are bu
   succeeded, made after the file has its name and after the warnings of the end of the build. It is
   worked out from the bytes of the mesh and of the textures read, the triangles of the levels made and
   the nodes saved, never from a clock. An exception thrown by the function stops the build as one thrown
-  by `logger` does, and leaves no output. `--progress` prints `bm3d: progress <fraction> <phase>` on
+  by `logger` does: it leaves no output, and an earlier file as it was, unless it is thrown after the
+  file has its name (by the last report, or at a warning of the end of the build), when `build()`
+  throws and the finished file stays. `--progress` prints `bm3d: progress <fraction> <phase>` on
   standard output each time the whole percent changes: at most 101 lines, four decimals (cut, so only a
   finished build prints `1.0000`), flushed, and never in the middle of a heartbeat line, which is as it
   was. Giving the option twice is a usage error like a second `--threads`; the exit codes and the
