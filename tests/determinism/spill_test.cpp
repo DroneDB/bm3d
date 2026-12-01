@@ -103,4 +103,47 @@ TEST(SpillDeterminism, nodesWhoseChunksAreNotMappedWhenTheyAreSavedAreTheSameOnE
         EXPECT_EQ(hashOf(dir, "wave.obj", 1, threads), whole) << threads << " threads";
 }
 
+// Textures that cannot be decoded: the build ends with the first of them in the order of the materials,
+// whichever of them the threads get to first
+TEST(SpillDeterminism, theTextureThatFailsToLoadIsTheFirstOneWhateverTheNumberOfThreads) {
+    TempDir dir;
+    std::string obj = "mtllib m.mtl\n";
+    std::string mtl;
+    for (int i = 0; i < 8; i++) {
+        const std::string name = "texture" + std::to_string(i) + ".bmp";
+        if (i == 3 || i == 6)
+            writeTextFile(dir.file(name), "this is not an image");
+        else
+            writeBmp(dir.file(name), makeRaster(300, 300, 3, [i](int band, int x, int y) { return double((x + y * i + band) % 256); }));
+        mtl += "newmtl m" + std::to_string(i) + "\nKd 1 1 1\nmap_Kd " + name + "\n";
+        const int x = i * 2;
+        obj += "v " + std::to_string(x) + " 0 0\nv " + std::to_string(x + 1) + " 0 0\nv " + std::to_string(x + 1) +
+               " 1 0\nv " + std::to_string(x) + " 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl m" + std::to_string(i) + "\n";
+        const int first = i * 4 + 1;
+        obj += "f " + std::to_string(first) + "/" + std::to_string(first) + " " + std::to_string(first + 1) + "/" +
+               std::to_string(first + 1) + " " + std::to_string(first + 2) + "/" + std::to_string(first + 2) + "\n";
+        obj += "f " + std::to_string(first) + "/" + std::to_string(first) + " " + std::to_string(first + 2) + "/" +
+               std::to_string(first + 2) + " " + std::to_string(first + 3) + "/" + std::to_string(first + 3) + "\n";
+    }
+    writeTextFile(dir.file("many.obj"), obj);
+    writeTextFile(dir.file("m.mtl"), mtl);
+
+    std::vector<std::string> messages;
+    for (int threads : kThreadCounts) {
+        BuildSettings settings;
+        const BuildPipeline pipeline(settings, Logger());
+        try {
+            pipeline.build(pathToUtf8(dir.file("many.obj")), pathToUtf8(dir.file("out.bm3d")), threads, {});
+            ADD_FAILURE() << "the build of " << threads << " threads succeeded";
+        } catch (const std::exception& e) {
+            messages.push_back(e.what());
+        }
+    }
+    ASSERT_EQ(messages.size(), kThreadCounts.size());
+    EXPECT_NE(messages[0].find("texture3.bmp"), std::string::npos) << messages[0];
+    EXPECT_EQ(messages[0].find("texture6.bmp"), std::string::npos) << messages[0];
+    for (const std::string& message : messages)
+        EXPECT_EQ(message, messages[0]);
+}
+
 }  // namespace

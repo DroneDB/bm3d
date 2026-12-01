@@ -113,7 +113,13 @@ workflow runs them.
     bm3d --version
     bm3d --help
 
-- `--threads N` limits the build to N threads, from 1 to 4096. The default is one thread per core.
+- `--threads N` limits the build to N threads, from 1 to 4096. The default is one thread per core. The
+  thread that runs the build is one of them, so `--threads 1` starts no other thread, and N threads
+  make the nodes of a level, their textures, the levels of the texture pyramid, the tiles that are
+  written to and read back from disk, the decoding of the textures and the compression of the nodes
+  together. The file is the same with any number of threads (the metadata block names the number
+  that built it), and what the threads hold in memory at one time is at most 64 MiB for each beyond
+  what the build holds with one.
 - `--metadata <file.json>` is a JSON object whose members are stored in the metadata block of the
   file, after the ones bm3d writes (`generator`, `buildOptions` and `source`), in their order and
   with their values unchanged. The top-level keys `generator`, `buildOptions`, `source` and any
@@ -131,6 +137,11 @@ workflow runs them.
   the levels, nodes saved), not from a clock. The option changes no exit code, and without it the
   output is what it was. Giving it twice is a wrong command line, as it is for `--threads`.
 - `--version` prints `bm3d <version> (format <N>)`, for example `bm3d 1.2.0 (format 1)`.
+- With the environment variable `BM3D_PROFILE=1` the build ends with a line for each of its phases
+  (`profile reading-mesh: 0.187 s`, ...) in the warnings, on standard error: the wall time of the
+  reading of the mesh and of the textures, of the kd-trees, of the levels and of the saving, and the time the
+  threads spent in each stage of making a node, added up (`of thread time`), which is more than the
+  time of the levels when they overlap. Without it (or with any other value) nothing is added.
 - The output is always corto-compressed; there is no option to turn compression off.
 - The input type is chosen by the extension, in any letter case.
 - While it works, bm3d prints a line to standard output when it starts and then every 15 seconds
