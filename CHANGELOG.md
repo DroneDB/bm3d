@@ -37,19 +37,23 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was me
   a task waits for none while it holds a thread, the thread that calls helps when it waits, and the results
   are taken in the order the caller asks. The executor, with its threads, is gone when `build()` returns or
   throws.
-- **The memory is bounded.** The bytes that the work in flight holds (the canvas of a node and the tiles it
-  reads, the tiles being spilled or read back, a chunk being compressed) are held to 64 MiB for each thread by
-  a budget the calling thread takes from before it starts the work, and one piece of work is always admitted.
-  A node asks for the tiles it reads in parts of as much as a thread may hold, each drawn and let go of before
-  the memory of the next is taken, so that a node of small charts all over the textures does not keep them
-  all: a model of 32 JPEG textures of 8192 pixels whose nodes read every tile takes 5.0 GiB with 8
-  threads (4.2 GiB with 1.2.0). The textures that are decoded at the same time are held to an eighth more than
-  decoding one at a time takes (the cache and a texture) and that limit, by the size that the header of each
-  file says and what its decoder keeps besides (the coefficients of a progressive JPEG, the second picture
-  that stb makes, the mask of a cutout): 16 JPEG textures of 16384 pixels and one colour, 4 MB each, take
-  7.0 GiB with 30 threads (4.9 GiB with 1.2.0). The samples of TIFF textures are counted within the same limit,
-  the strip that is decoded included. With glibc the program has the blocks of 4 MB and more mapped on their
-  own: the tiles, which any thread makes and any other lets go of, left holes in the arenas of the threads.
+- **The memory is bounded.** The bytes that the tasks in flight hold for textures and compression (the canvas of
+  a node, the list of what it reads and the tiles it reads, the tiles being spilled or read back, a chunk being
+  compressed) are held to 64 MiB for each thread by a budget the calling thread takes from before it starts the
+  work, and one piece of work is always admitted. The meshes of the nodes in flight are not counted: there
+  are at most two for each thread and two more. A node asks for the tiles it reads in parts of as much
+  as a thread may hold, each drawn and let go of before the memory of the next is taken, so that a node of
+  small charts all over the textures does not keep them all: a model of 32 JPEG textures of 8192 pixels
+  whose nodes read every tile takes 5.0 GiB with 8 threads (4.2 GiB with 1.2.0). The textures that are decoded at
+  the same time are held to an eighth more than decoding one at a time takes (the cache and a texture) and
+  that limit, by the size that the header of each file says and what its decoder keeps besides (the
+  coefficients of a progressive JPEG, the second picture that stb makes, the mask of a cutout): 16 JPEG textures
+  of 16384 pixels and one colour, 4 MB each, take 7.0 GiB with 30 threads (4.9 GiB with 1.2.0). A texture
+  whose header says that it takes more than 16 times what the median one does (and more than 64 MiB), or more
+  than the cache holds, is decoded alone and does not count in what the others may take, as a header may say
+  what the file does not have. The samples of TIFF textures are counted within the limit of the budget, the
+  strip that is decoded included. With glibc the program has the blocks of 4 MB and more mapped on their own: the
+  tiles, which any thread makes and any other lets go of, left holes in the arenas of the threads.
 - **A tile that cannot be written ends the build.** The tiles that are spilled are encoded on the threads and
   written in the order they were spilled in, each after the one before: when the disk is full the tiles
   that are not written, and the error, are the same whatever the number of threads. The first failure ends
@@ -76,9 +80,12 @@ is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was me
   at once wrote to the same vector, and the counter, given back in another order than it takes, left the flags
   of a mesh wrong (a different file in some builds with 16 threads). They are `thread_local`, each starting as
   the static did (`scripts/sync-vcg.py --check` passes; `PROVENANCE.md` lists it).
-- **VCGLib patch 0014.** The packer of a node filled a grid of the whole container with zeros, up to 1.2 GB for
-  each thread, however little of it the charts cover: it takes the memory of what they cover now (`OfficePlan`
-  with 30 threads takes 2.0 GiB instead of 5.0 GiB; 1.4 GiB with 1.2.0).
+- **Packing a node takes the memory of the number of its charts.** The packer of VCGLib fills a grid of the
+  container with zeros and marks the cells that the charts cover, up to 1.2 GB for each thread: the packer
+  of the builder (`src/build/rect_packing`) keeps the spans that are taken of each band of rows that are alike,
+  and gives the same places (`OfficePlan` with 30 threads takes RSSOFFICE GiB instead of 5.6 GiB; 1.4 GiB with
+  1.2.0). And a node that repeats a texture of a few texels a million times keeps a few records and not one
+  for each repeat: the tiles are asked of the cache once for the repeats that are alike.
 - **A thread sanitizer job in `sanitizers.yml`** runs the unit, integration, robustness and determinism
   tests under ThreadSanitizer. Tests: the executor and its budget, the order of the warnings and of the
   failures of the nodes with a fault in a stage of two nodes, spilled tiles and a cache that holds less than a
