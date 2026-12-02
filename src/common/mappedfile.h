@@ -42,7 +42,9 @@ public:
 	//throws Error when the file cannot be opened
 	void openReadOnly(const std::string &path);
 	//creates a new file named after prefix (a ".XXXXXX"-like random suffix is appended); a prefix
-	//without a folder lives in the working directory, so callers pass an absolute one.
+	//without a folder lives in the working directory, so callers pass an absolute one. The file
+	//goes away when it is closed or the process ends, even killed: on Linux it never has a name in
+	//the folder (where the file system allows it), elsewhere its name is removed as it is created.
 	//Throws ScratchError when no file can be created.
 	void createTemporary(const std::string &prefix);
 	bool isOpen() const;

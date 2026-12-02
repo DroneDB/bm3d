@@ -155,6 +155,23 @@ void MappedFile::openReadOnly(const std::string &path) {
 void MappedFile::createTemporary(const std::string &prefix) {
 	close();
 	writable_ = true;
+#ifdef O_TMPFILE
+	//Linux makes the file with no name in its folder: there is no moment, not even the one between
+	//the creating and the unlinking below, at which a process that is killed leaves it behind. A
+	//file system that has no such files (EOPNOTSUPP, or EISDIR from a kernel older than 3.11) gets
+	//a named file as on the other systems.
+	{
+		const auto folder = nativePath(parentPath(prefix));
+		const int fd = ::open(folder.c_str(), O_RDWR | O_TMPFILE | O_CLOEXEC, 0600);
+		if(fd != -1) {
+			fd_ = fd;
+			path_ = prefix;  //the file has no name: its messages give the one it is made after
+			return;
+		}
+		if(errno != EOPNOTSUPP && errno != EISDIR)
+			throw ScratchError("unable to create temporary file " + prefix + ": " + systemError());
+	}
+#endif
 	//a name taken between the choosing and the creating is not an error: another one is picked
 	for(int attempt = 0; attempt < 100; attempt++) {
 		const std::string path = prefix + "." + randomSuffix();
