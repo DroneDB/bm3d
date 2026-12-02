@@ -17,8 +17,12 @@ const MAX_CACHE_SIZE = 512 * (1 << 20); // bytes of nodes kept (an estimate: see
 // requests for nodes that are open at the same time stays at most 6 (a node asks for one request,
 // or two when its texture is not next to its payload in the file). Nodes are not limited: as many
 // are started as the free requests allow, at most NODES_PER_UPDATE in one update of the cache, which
-// is also how many the traversal lists. An application does not change them; a test that measures
-// them does, through `limits` of the context (`object.geometry.instance.context.limits`).
+// is also how many the traversal lists. Until a model has a node it can draw, its first node (its root,
+// the one with the largest error) goes alone, while the other models of the context load as usual: on a
+// link that the requests share, the root would share its bandwidth with the five nodes started with it,
+// and the first view of the model would come later by the time they take (see Bm3dMesh.waitsForFirstNode).
+// Once the root is there the limits apply at once. An application does not change them; a test that
+// measures them does, through `limits` of the context (`object.geometry.instance.context.limits`).
 export const MAX_OPEN_REQUESTS = 6;
 export const NODES_PER_UPDATE = 6;
 
@@ -145,7 +149,9 @@ export class GlContext {
 	 * nodes it wants and does not have), the one with the largest error first, dropping the nodes with the
 	 * smallest error to stay within the budget. A node is started when the requests it needs fit in the free
 	 * slots (see RequestSlots); one that does not fit waits, and no node with a smaller error goes before it.
-	 * The views whose nodes wait for slots are told when some are free (see wakeRefused).
+	 * A model that waits for its first node starts nothing else (see MAX_OPEN_REQUESTS); the nodes of the other
+	 * models are started past it. The views whose nodes wait for slots, or for the first node, are told when some
+	 * are free (see wakeRefused).
 	 */
 	updateCache() {
 		const candidates = this.candidates.sort((a, b) => b.error - a.error);
@@ -155,6 +161,10 @@ export class GlContext {
 			const { mesh, id } = candidate;
 			if (started === this.limits.nodesPerUpdate) return;
 			if (mesh.status[id] !== 0) continue; // listed twice, or loaded since
+			if (mesh.waitsForFirstNode) {
+				this.refused.add(candidate.instance);
+				continue;
+			}
 			if (!this.makeRoom(candidate)) return;
 			if (this.slots.free < mesh.requestCount(id)) {
 				for (const { instance } of candidates.slice(i)) this.refused.add(instance);

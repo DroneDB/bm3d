@@ -36,6 +36,7 @@ The texture of a node is written right after the payload of the node, and the vi
   this version reads the files of 1.0.0 to 1.3.0 with two requests for a node, as before.
 - A node whose texture follows its payload in the file (files written by bm3d 1.4.0 and later) is read with one Range request instead of two. Files written by earlier versions are read as before, and a model stored in the cache by an earlier viewer is still served without a request for a node.
 - The range requests for nodes that are open at the same time on one WebGL context are limited to 6. A node takes one or two of them, the node with the largest error goes first, a request that is made again counts, and the requests of a node that is dropped before it arrives are stopped. More than one node is started in one update of the cache, as many as the free requests allow.
+- The first view of a model shows as soon as its coarsest node arrives: until a model has a node to draw, its root is loaded alone, with all the bandwidth, and its other nodes start right after it (other models on the same context load as usual meanwhile).
 - New option `fade` (milliseconds, default 0): nodes appear with screen-door dithering with the 8 x 8 Bayer matrix, with no hole while one appears, for the material of the viewer and for every built-in three.js material of the application (a `ShaderMaterial` draws as without a fade). `onUpdate` is called for each frame while a fade lasts; `model.fade` and `model.fading` are new. With `fade` 0 the viewer draws exactly as before.
 
 ## 1.3.0

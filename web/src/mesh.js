@@ -102,6 +102,24 @@ export class Bm3dMesh {
 		return getDecoder(this.options.decoderPath);
 	}
 
+	/**
+	 * Whether no other node of the model may be started now: nothing of it can be drawn yet and a node of it is on
+	 * its way. That node is the first the cache rule started, the candidate with the largest error, normally a root:
+	 * it has all the bandwidth until it is there (see MAX_OPEN_REQUESTS). One root is enough, since the view draws
+	 * each selected node whatever happens to the others. A node is READY when its geometry and its texture are on the
+	 * GPU, which is what the traversal asks before it selects a node. A node that fails and is given up, or is
+	 * dropped (the last view of the model was closed), is no longer LOADING, so the next one can start; one whose
+	 * request is made again (see partFailed) still holds the others back, as it holds its children.
+	 */
+	get waitsForFirstNode() {
+		return !this.hasReadyNode && this.status.includes(LOADING);
+	}
+
+	/** Whether a node of the model is READY: a view has something to draw. */
+	get hasReadyNode() {
+		return this.status.includes(READY);
+	}
+
 	/** False for a node that failed and is not to be asked for yet. */
 	isAvailable(id) {
 		return this.failedUntil[id] <= performance.now();
@@ -142,10 +160,13 @@ export class Bm3dMesh {
 	partDone(context, id, load) {
 		if (this.loads[id] !== load) return; // the node was dropped meanwhile
 		if (--load.waiting > 0) return;
+		const first = !this.hasReadyNode;
 		this.loads[id] = null;
 		this.status[id] = READY;
 		context.pending--;
 		if (load.instance.onUpdate) load.instance.onUpdate();
+		// The first node lets the others of the model start: the views that listed them meanwhile list them again
+		if (first) context.wakeRefused();
 		context.updateCache();
 	}
 

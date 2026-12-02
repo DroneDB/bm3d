@@ -11,14 +11,25 @@ import { PerspectiveCamera } from 'three';
 import { MAX_OPEN_REQUESTS, RequestSlots, SlotClaim } from '../src/context.js';
 import { Bm3dError, ErrorCode } from '../src/format.js';
 import { Instance } from '../src/instance.js';
-import { ABSENT, READY } from '../src/mesh.js';
+import { ABSENT, Bm3dMesh, LOADING, READY } from '../src/mesh.js';
 import { fakeWebp } from './support/models.js';
-import { setupMesh, stubDecoder, useMeshSetup } from './support/mesh-setup.js';
+import { setupMesh, spans, stubDecoder, useMeshSetup } from './support/mesh-setup.js';
 import { buildBm3d, LAYOUT } from './support/writer.js';
 
 useMeshSetup();
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Waits until `done()` is true. */
+async function until(done) {
+	for (let guard = 0; !done(); guard++) {
+		expect(guard).toBeLessThan(2000);
+		await sleep(1);
+	}
+}
+
+/** The nodes of `mesh` that are loading. */
+const loading = (mesh) => Array.from(mesh.status.keys()).filter((id) => mesh.status[id] === LOADING);
 
 /** A root and `count` leaves, each with a texture of its own: a model that has more nodes than the limit allows requests. */
 function wideModel(count, layout) {
@@ -35,6 +46,14 @@ function wideModel(count, layout) {
 	const nodes = [node(0, Array.from({ length: count }, (_, i) => ({ node: i + 1, triangleOffset: i + 1, texture: 0 })), count)];
 	for (let i = 1; i <= count; i++) nodes.push(node(i, [{ node: -1, triangleOffset: 1, texture: i }], 1));
 	return buildBm3d({ nodes, textures: Array.from({ length: count + 1 }, (_, i) => fakeWebp(40 + i)), layout, sphere: { center: [0, 0, 0], radius: 1 } });
+}
+
+/** Loads node `id` alone and waits until it is there: a model whose root has arrived starts its other nodes as the limits allow. */
+async function loadNode({ context, mesh, instance, settled }, id = 0) {
+	const done = settled(id);
+	mesh.request(context, id, instance);
+	await done;
+	expect(mesh.status[id]).toBe(READY);
 }
 
 /** Asks for every node, the largest error first, as the frames of a viewer do, until they are all there. */
@@ -155,6 +174,8 @@ describe('the range requests for nodes that are open at the same time', () => {
 				return fetch(url, init);
 			},
 		});
+		// the failures are those of the requests of many nodes at once: the root is there before
+		await loadNode(loaded);
 		spy.armed = true;
 		await loadAll(loaded);
 		expect(spy.failures).toBe(0);
@@ -226,6 +247,7 @@ describe('a view whose nodes wait for free requests', () => {
 	async function full() {
 		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), serverOptions: { delay: 50 } });
 		const { context, mesh } = loaded;
+		await loadNode(loaded); // so that the frames start as many nodes as the requests allow
 		const view = () => ({ updates: 0, onUpdate() { this.updates++; } });
 		const frame = (instance) => {
 			context.candidates = Array.from({ length: 10 }, (_, id) => id).filter((id) => mesh.status[id] === ABSENT).map((id) => ({ id, mesh, instance, error: 100 - id, frame: 0 }));
@@ -250,7 +272,7 @@ describe('a view whose nodes wait for free requests', () => {
 		await aborts();
 		expect(instance.updates).toBe(1);
 		frame(instance);
-		expect(context.pending).toBe(6);
+		expect(context.pending).toBe(1); // the root was dropped too: it goes alone again
 		mesh.flush(context);
 		await aborts();
 		expect(context.slots.used).toBe(0);
@@ -281,9 +303,10 @@ describe('a view whose nodes wait for free requests', () => {
 			},
 		});
 		const { context, mesh, errors } = loaded;
+		await loadNode(loaded);
 		const instance = { updates: 0, onUpdate() { this.updates++; } };
 		network.down = true;
-		for (const ids of [[0, 1, 2, 3, 4, 5], [6]]) {
+		for (const ids of [[1, 2, 3, 4, 5, 6], [7]]) {
 			context.candidates = ids.map((id) => ({ id, mesh, instance, error: 100 - id, frame: 0 }));
 			context.updateCache();
 		}
@@ -292,6 +315,211 @@ describe('a view whose nodes wait for free requests', () => {
 		expect(errors.length).toBe(6);
 		expect(instance.updates).toBe(1);
 		expect(context.slots.used).toBe(0);
+	});
+});
+
+describe('the first node of a model', () => {
+	/** A view of `mesh` that counts how often it is told to draw, and its frame: it lists `ids` (the absent ones), the largest error first, above `base`. */
+	const view = () => ({ updates: 0, onUpdate() { this.updates++; } });
+	const frame = (context, mesh, instance, { ids = Array.from({ length: 10 }, (_, id) => id), base = 100 } = {}) => {
+		context.candidates.push(...ids.filter((id) => mesh.status[id] === ABSENT && mesh.isAvailable(id)).map((id) => ({ id, mesh, instance, error: base - id, frame: 0 })));
+		context.updateCache();
+	};
+
+	it('goes alone, though more requests are free, and the limits apply once it is there (a frame of a view)', async () => {
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), serverOptions: { delay: 30 } });
+		const { context, mesh, gl, server } = loaded;
+		context.meshes.push(mesh);
+		const instance = new Instance(gl);
+		instance.open(mesh.url);
+		await mesh.ready;
+		const camera = new PerspectiveCamera(45, 1, 0.1, 100);
+		camera.position.set(0, 0, 4);
+		camera.updateMatrixWorld();
+		const draw = () => {
+			instance.updateView([0, 0, 800, 800], camera.projectionMatrix.elements, camera.matrixWorldInverse.elements);
+			context.frame++;
+			instance.traversal();
+			context.updateCache();
+		};
+		draw();
+		expect(loading(mesh)).toEqual([0]);
+		expect(context.slots.used).toBe(1);
+		expect(context.slots.free).toBe(5);
+		await sleep(10);
+		draw(); // another frame while the root is on its way
+		expect(loading(mesh)).toEqual([0]);
+		expect(server.traffic.open).toBe(1);
+		await until(() => mesh.status[0] === READY);
+		expect(server.traffic.maxOpen).toBe(1);
+		draw();
+		expect(loading(mesh).length).toBe(6);
+		expect(context.slots.used).toBe(6);
+		await until(() => mesh.status.indexOf(ABSENT) === mesh.sink && context.pending === 0 ? true : (draw(), false));
+		expect(server.traffic.maxOpen).toBe(6);
+		expect(loaded.errors).toEqual([]);
+		instance.close();
+	});
+
+	it('goes alone with its two requests in a file written before 1.4.0, and the view that waited is told when it is there', async () => {
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.SEPARATE), serverOptions: { delay: 30 } });
+		const { context, mesh, server, ranges } = loaded;
+		const instance = view();
+		frame(context, mesh, instance);
+		expect(loading(mesh)).toEqual([0]);
+		expect(context.slots.used).toBe(2);
+		await sleep(10);
+		expect(server.traffic.open).toBe(2);
+		await until(() => mesh.status[0] === READY);
+		expect(server.traffic.maxOpen).toBe(2);
+		const root = spans(mesh, 0);
+		expect(ranges().sort()).toEqual([root.payload, root.texture].sort());
+		await sleep(0);
+		expect(instance.updates).toBeGreaterThan(0); // told to draw again: its frame lists the other nodes
+		frame(context, mesh, instance);
+		expect(loading(mesh).length).toBe(3); // two requests each
+		expect(context.slots.used).toBe(6);
+	});
+
+	it('holds the others back while its request is made again, and lets them start when it is given up', async () => {
+		const network = { failures: 0 };
+		const loaded = await setupMesh({
+			bytes: wideModel(30, LAYOUT.INTERLEAVED),
+			serverOptions: { delay: 10 },
+			fetch: async (url, init) => {
+				if (network.failures > 0) {
+					network.failures--;
+					await sleep(5);
+					throw new TypeError('network down');
+				}
+				return fetch(url, init);
+			},
+		});
+		const { context, mesh, errors } = loaded;
+		const instance = view();
+
+		// one failure: the request is made again, and the root is there in the end
+		network.failures = 1;
+		frame(context, mesh, instance);
+		await sleep(7);
+		frame(context, mesh, instance);
+		expect(loading(mesh)).toEqual([0]);
+		await until(() => mesh.status[0] === READY);
+		expect(errors).toEqual([]);
+		mesh.flush(context);
+		await until(() => context.slots.used === 0);
+
+		// the network stays down: the root is given up, the view is told, and the next node starts
+		network.failures = 1000;
+		instance.updates = 0;
+		frame(context, mesh, instance);
+		expect(loading(mesh)).toEqual([0]);
+		await until(() => errors.length === 1);
+		expect(errors[0].node).toBe(0);
+		expect(mesh.isAvailable(0)).toBe(false);
+		await sleep(0);
+		expect(instance.updates).toBeGreaterThan(0);
+		expect(mesh.waitsForFirstNode).toBe(false);
+		network.failures = 0;
+		frame(context, mesh, instance);
+		expect(loading(mesh)).toEqual([1]);
+		await until(() => mesh.status[1] === READY);
+		frame(context, mesh, instance);
+		expect(loading(mesh).length).toBe(6);
+	});
+
+	it('is not waited for when it is dropped, or when the last view of the model is closed', async () => {
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), serverOptions: { delay: 30 } });
+		const { context, mesh, gl } = loaded;
+		const instance = view();
+		frame(context, mesh, instance);
+		expect(loading(mesh)).toEqual([0]);
+		mesh.release(context, 0);
+		expect(mesh.waitsForFirstNode).toBe(false);
+		frame(context, mesh, instance, { ids: [3, 4, 5] });
+		expect(loading(mesh)).toEqual([3]);
+		mesh.flush(context);
+		await until(() => context.slots.used === 0);
+
+		// two views share the model: the root goes on for the one that stays, and is stopped with the last
+		context.meshes.push(mesh);
+		const [first, second] = [new Instance(gl), new Instance(gl)];
+		first.open(mesh.url);
+		second.open(mesh.url);
+		await mesh.ready;
+		frame(context, mesh, first);
+		frame(context, mesh, second);
+		expect(context.refused.has(second)).toBe(true);
+		first.close();
+		expect(loading(mesh)).toEqual([0]);
+		second.close();
+		expect(context.refused.size).toBe(0);
+		expect(loading(mesh)).toEqual([]);
+		expect(mesh.waitsForFirstNode).toBe(false);
+		await until(() => context.slots.used === 0);
+	});
+
+	it('tells every view that waited for it when it is there, not only the one that asked for it', async () => {
+		let decode;
+		const held = new Promise((resolve) => (decode = resolve));
+		const stub = stubDecoder();
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), decoder: { decode: async (...args) => (await held, stub.decode(...args)) } });
+		const { context, mesh } = loaded;
+		const [asks, waits] = [view(), view()];
+		frame(context, mesh, asks);
+		frame(context, mesh, waits);
+		await until(() => context.slots.used === 0); // the bytes are here, the root is being decoded
+		await sleep(0);
+		expect(waits.updates).toBe(1); // told of the free request: its frame lists the nodes again, and they wait
+		frame(context, mesh, waits);
+		expect(loading(mesh)).toEqual([0]);
+		decode();
+		await until(() => mesh.status[0] === READY);
+		await sleep(0);
+		expect(waits.updates).toBe(2);
+		frame(context, mesh, waits);
+		expect(loading(mesh).length).toBe(6);
+		mesh.flush(context);
+	});
+
+	it('is waited for by its own model only, on a context that several models share', async () => {
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), serverOptions: { delay: 10 } });
+		const { context, mesh: a } = loaded;
+		// another model on the same context, whose nodes are decoded when the test lets them
+		let decodeB;
+		const heldB = new Promise((resolve) => (decodeB = resolve));
+		const b = new Bm3dMesh(a.url, { onError: (error, node) => loaded.errors.push({ error, node }) });
+		await b.ready;
+		const stub = stubDecoder();
+		Object.defineProperty(b, 'decoder', { value: { decode: async (...args) => (await heldB, stub.decode(...args)) } });
+		const [viewA, viewB] = [view(), view()];
+
+		// the nodes of b come before those of a (larger errors), but only the roots start
+		frame(context, b, viewB, { base: 200 });
+		frame(context, a, viewA);
+		expect(loading(a)).toEqual([0]);
+		expect(loading(b)).toEqual([0]);
+		expect(context.slots.used).toBe(2);
+
+		// the root of a is there, the bytes of the root of b too (it is decoded): a takes every request, b still
+		// waits for its root
+		await until(() => a.status[0] === READY && context.slots.used === 0);
+		expect(b.waitsForFirstNode).toBe(true);
+		frame(context, b, viewB, { base: 200 });
+		frame(context, a, viewA);
+		expect(loading(b)).toEqual([0]);
+		expect(loading(a).length).toBe(6);
+		expect(context.slots.used).toBe(6);
+
+		// and b loads as usual once its root is there
+		decodeB();
+		await until(() => b.status[0] === READY);
+		await until(() => context.slots.used === 0);
+		frame(context, b, viewB, { base: 200 });
+		expect(loading(b).length).toBe(6);
+		expect(loaded.errors).toEqual([]);
+		a.flush(context);
+		b.flush(context);
 	});
 });
 
