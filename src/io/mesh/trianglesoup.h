@@ -83,7 +83,7 @@ public:
 	VirtualBin(const std::string &prefix):
 		VirtualMemory(prefix),
 		triangles_per_block(1<<15),
-		block_size((1<<15) * sizeof(Triangle)) {
+		block_size((1<<15) * sizeof(T)) {
 	}
 	~VirtualBin() { flush(); }
 
