@@ -382,12 +382,12 @@ describe('the first node of a model', () => {
 	});
 
 	it('holds the others back while its request is made again, and lets them start when it is given up', async () => {
-		const network = { failures: 0 };
+		const network = { failures: 0, only: null }; // only: the range whose requests fail, when not all of them
 		const loaded = await setupMesh({
 			bytes: wideModel(30, LAYOUT.INTERLEAVED),
 			serverOptions: { delay: 10 },
 			fetch: async (url, init) => {
-				if (network.failures > 0) {
+				if (network.failures > 0 && (!network.only || init.headers.Range === network.only)) {
 					network.failures--;
 					await sleep(5);
 					throw new TypeError('network down');
@@ -409,9 +409,16 @@ describe('the first node of a model', () => {
 		mesh.flush(context);
 		await until(() => context.slots.used === 0);
 
-		// the network stays down: the root is given up, the view is told, and the next node starts
+		// the network stays down for the root: it is given up, and the next node starts. The view lists its nodes
+		// again whenever it is told to, as a viewer draws a frame: told of each request of the root that ends, it
+		// finds the root still on its way and waits again, so only the root that is given up can tell it last
+		network.only = spans(mesh, 0).both;
 		network.failures = 1000;
 		instance.updates = 0;
+		instance.onUpdate = function () {
+			this.updates++;
+			frame(context, mesh, this);
+		};
 		frame(context, mesh, instance);
 		expect(loading(mesh)).toEqual([0]);
 		await until(() => errors.length === 1);
@@ -419,13 +426,14 @@ describe('the first node of a model', () => {
 		expect(mesh.isAvailable(0)).toBe(false);
 		await sleep(0);
 		expect(instance.updates).toBeGreaterThan(0);
-		expect(mesh.waitsForFirstNode).toBe(false);
-		network.failures = 0;
-		frame(context, mesh, instance);
-		expect(loading(mesh)).toEqual([1]);
+		expect(loading(mesh)).toEqual([1]); // started by the view, and the first node now
+		expect(mesh.waitsForFirstNode).toBe(true);
 		await until(() => mesh.status[1] === READY);
-		frame(context, mesh, instance);
 		expect(loading(mesh).length).toBe(6);
+		expect(errors.length).toBe(1);
+		instance.onUpdate = null;
+		mesh.flush(context);
+		await until(() => context.slots.used === 0);
 	});
 
 	it('is not waited for when it is dropped, or when the last view of the model is closed', async () => {
@@ -480,6 +488,43 @@ describe('the first node of a model', () => {
 		frame(context, mesh, waits);
 		expect(loading(mesh).length).toBe(6);
 		mesh.flush(context);
+	});
+
+	it('tells the views that waited for it when it is given up after its bytes are here (it could not be decoded)', async () => {
+		let decode;
+		const held = new Promise((resolve) => (decode = resolve));
+		const decoder = {
+			async decode() {
+				await held;
+				throw new Bm3dError(ErrorCode.CORRUPT_NODE, 'the payload of the root could not be decoded');
+			},
+		};
+		const loaded = await setupMesh({ bytes: wideModel(30, LAYOUT.INTERLEAVED), decoder });
+		const { context, mesh, errors } = loaded;
+		const waits = view();
+		frame(context, mesh, waits);
+		expect(loading(mesh)).toEqual([0]);
+		await until(() => context.slots.used === 0); // the bytes are here, the root is being decoded
+		await sleep(0);
+		expect(waits.updates).toBe(1); // told of the free request: its frame lists the nodes again, and they wait
+		frame(context, mesh, waits);
+		expect(loading(mesh)).toEqual([0]);
+		expect(context.refused.has(waits)).toBe(true);
+
+		// no request ends from now on: only the root that is given up can tell the view
+		decode();
+		await until(() => errors.length === 1);
+		expect(errors[0].node).toBe(0);
+		expect(errors[0].error.code).toBe(ErrorCode.CORRUPT_NODE);
+		expect(mesh.isAvailable(0)).toBe(false);
+		expect(mesh.waitsForFirstNode).toBe(false);
+		await sleep(0);
+		expect(waits.updates).toBe(2);
+		expect(context.refused.size).toBe(0);
+		frame(context, mesh, waits);
+		expect(loading(mesh)).toEqual([1]);
+		mesh.flush(context);
+		await until(() => context.slots.used === 0);
 	});
 
 	it('is waited for by its own model only, on a context that several models share', async () => {

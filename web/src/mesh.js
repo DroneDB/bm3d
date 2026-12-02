@@ -340,6 +340,10 @@ export class Bm3dMesh {
 			context.pending--;
 		}
 		this.status[id] = ABSENT;
+		// The last node on its way of a model with nothing to draw (given up, or dropped) lets the others start: the
+		// views that waited for it are told. Its requests gave their slots back before, and those views may have
+		// listed their nodes again since and been held back once more: nothing else would tell them
+		if (load && !this.waitsForFirstNode && !this.hasReadyNode) context.wakeRefused();
 		this.generation[id]++;
 		context.cacheSize -= this.nsize[id];
 		gl.deleteBuffer(this.vbo[id]);
