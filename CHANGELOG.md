@@ -6,12 +6,15 @@ All notable changes to bm3d are listed here. The version is in `VERSION`.
 
 The build uses the threads it is given for all its work, not only for the encoding of the textures, and writes the same file with any number of them, and the file of 1.2.0: the content hash is the one of 1.2.0 for the models it was checked on (`bush`, `P2020572`, `aukerman` and `monolith2` with 1, 2, 4, 16 and 30 threads; `market-field`, `TexturedModel` and `waterbury`, which spill their textures to disk, with 2, 8 and 30; `OfficePlan`, which repeats its textures, with 8 and 30), and two builds with the same number of threads write the same bytes. Only the version in the generator of the metadata block differs from 1.2.0.
 
-Measured on a 32 thread machine that other builds shared (load 5 to 15), median of 3 runs against 1.2.0 on the same
-model, with 8 threads: `aukerman` 12.5 s to 5.6 s, `TexturedModel` (1.6 gigapixels of texture, which spills)
-117.5 s to 34.4 s, `zoo-master` (one run) 257 s to 60 s, `monolith2` 18.8 s to 6.7 s. With 2 threads: `aukerman`
-18.7 s to 15.3 s, `TexturedModel` 141 s to 103 s. With 1 thread `aukerman` is 22.9 s and 21.9 s. The peak memory
-is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was measured (`TexturedModel`, 8 threads:
-4584 MiB to 5085 MiB, and the models made to take the most, below).
+Measured on a 32 thread machine with no other work (one-minute load below 4 before each model; 3 runs of each
+version, in turn), median against 1.2.0 on the same model. With 8 threads: `aukerman` 12.5 s to 6.7 s,
+`TexturedModel` (1.6 gigapixels of texture, which spills) 116.0 s to 32.8 s, `zoo-master` 243.5 s to 62.9 s,
+`market-field` 57.5 s to 25.3 s, `lighthouse` (moved to the origin) 87.1 s to 30.3 s, `kbea` 439 s to 124 s,
+`OfficePlan` 89.1 s to 43.1 s. With 30 threads: `TexturedModel` 114.6 s to 18.7 s, `zoo-master` 244.6 s to
+35.3 s, `kbea` 415 s to 76 s. With 2 threads: `aukerman` 16.3 s to 13.2 s, `TexturedModel` 140.7 s to 101.1 s.
+The peak memory is at most a quarter more than 1.2.0's and 64 MiB for each thread in what was measured
+(`TexturedModel`, 8 threads: 4585 MiB to 5062 MiB; `zoo-master`, 30 threads: 4578 MiB to 6316 MiB; and the
+models made to take the most, below).
 
 - **Every phase of the build runs on the threads.** The nodes of a level are made in stages: the triangles
   of a cell are copied out of the kd-tree, split along their seams, and the texture of the node is planned
