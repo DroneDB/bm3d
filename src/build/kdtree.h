@@ -54,6 +54,8 @@ public:
 class KDTree {
 public:    
 	vcg::Point3f axes[3];
+	//where the plane that splits a leaf lies among its triangles (see findRealMiddle): set by
+	//setAxesDiagonal and setAxesOrthogonal, the second of which the constructor calls
 	float ratio;
 	std::vector<KDCell> cells;
 	std::vector<vcg::Box3f> block_boxes;      //bounding box associated to the blocks (leaf nodes)
