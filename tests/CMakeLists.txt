@@ -83,6 +83,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/equal_keys_test.cpp
     unit/error_mapping_test.cpp
     unit/fallback_policy_test.cpp
+    unit/flat_chart_test.cpp
     unit/format_records_test.cpp
     unit/format_writer_reader_test.cpp
     unit/image_alpha_test.cpp

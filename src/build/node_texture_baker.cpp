@@ -70,6 +70,9 @@ struct Charts {
 	std::vector<vcg::Box2f> boxes;
 	std::vector<int> texture;      //the texture each chart belongs to
 	std::vector<int> ofVertex;     //the chart of each vertex of the mesh, -1 for none
+	//the charts whose triangles all have their texture coordinates on one point or on one line: they
+	//use the texture as a colour picker (CAD exports do), and read the texels under that point or line
+	std::vector<bool> flat;
 };
 
 //Where each chart is cut from its texture, and the box it takes. The sampler of a model wraps (the
@@ -104,9 +107,23 @@ const int MIN_WRAPPED_CHART_SIDE = 64;
 //(0, 0), a different colour in each node, which tinted them and drew the borders between nodes.
 const int PLAIN_CHART_SIDE = 16;
 
-//Where each chart goes in the node texture
+//The texels of the stored node texture that a flat chart (see Charts::flat) has of its own colour on
+//each side. Such a chart is cut 2 or 3 texels wide, and next to it lay the grey that the canvas is
+//filled with, which the blanking keeps that close to a triangle: the downscaling to the stored size
+//averaged the chart with it, and lossy WebP stores the colour at half the resolution and decodes a
+//texel from the next colour sample too, so the chart lost about half its chroma (orange came out
+//grey-mauve). The gutter covers the colour sample of the chart's texels and the next one (two texels),
+//the texel more that a viewer's bilinear filter reads, and the texel at the edge of the gutter that the
+//downscaling averages with what lies beyond. That is the margin the blanking keeps around a triangle,
+//so that the texels that far from the chart's triangles are its own colour, and a wider gutter would
+//be blanked.
+const int FLAT_CHART_GUTTER = TEXEL_MARGIN;
+
+//Where each chart goes in the node texture: the corner of its rectangle, and the texels of its own
+//colour packed around it on each side (its gutter, see chartGutter)
 struct Packing {
 	std::vector<vcg::Point2i> mapping;
+	std::vector<int> gutters;
 	vcg::Point2i finalSize;
 };
 
@@ -169,6 +186,25 @@ int NodeTextureBaker::textureOnlyLevels(double texelsPerTriangle, float scaling)
 
 namespace {
 
+//Whether the texture coordinates of a triangle are on one point or on one line: it is no higher than a
+//millionth of the texture (more for coordinates far from the unit square, whose floats are coarser)
+//over its longest edge. The coordinates are subtracted in double, where the difference of two floats
+//is exact.
+bool hasNoTextureArea(const UvTriangle &triangle) {
+	const vcg::Point2f &a = triangle[0], &b = triangle[1], &c = triangle[2];
+	const double abx = double(b[0]) - double(a[0]), aby = double(b[1]) - double(a[1]);
+	const double acx = double(c[0]) - double(a[0]), acy = double(c[1]) - double(a[1]);
+	const double bcx = double(c[0]) - double(b[0]), bcy = double(c[1]) - double(b[1]);
+	const double cross = abx * acy - aby * acx;
+	const double longest = std::max({abx * abx + aby * aby, acx * acx + acy * acy, bcx * bcx + bcy * bcy});
+	double reach = 1.0;
+	for(const vcg::Point2f &p: triangle)
+		reach = std::max({reach, std::abs(double(p[0])), std::abs(double(p[1]))});
+	const double height = 1e-6 * reach;
+	//cross / sqrt(longest) is the height over the longest edge
+	return cross * cross <= height * height * longest;
+}
+
 //Finds the charts of the mesh. A chart's box leaves out the vertices at (0, 0), which stand for no
 //coordinate.
 Charts findCharts(TMesh &mesh, const Logger &logger) {
@@ -224,6 +260,16 @@ Charts findCharts(TMesh &mesh, const Logger &logger) {
 			box.Add(t);
 	}
 
+	//a chart is flat until one of its triangles has texture area
+	std::vector<bool> &flat = charts.flat;
+	flat.assign(n_boxes, true);
+	for(auto &face: mesh.face) {
+		if(face.IsD()) continue;
+		const int b = vertex_to_box[face.V(0) - &*mesh.vert.begin()];
+		if(flat[b] && !hasNoTextureArea({face.V(0)->T().P(), face.V(1)->T().P(), face.V(2)->T().P()}))
+			flat[b] = false;
+	}
+
 	//erase boxes assigned to no texture, and remap vertex_to_box
 	int count = 0;
 	std::vector<int> remap(n_boxes, -1);
@@ -232,10 +278,12 @@ Charts findCharts(TMesh &mesh, const Logger &logger) {
 			continue;
 		boxes[count] = boxes[i];
 		box_texture[count] = box_texture[i];
+		flat[count] = flat[i];
 		remap[i] = count++;
 	}
 	boxes.resize(count);
 	box_texture.resize(count);
+	flat.resize(count);
 	for(int &b: vertex_to_box) {
 		if(b >= 0 && b < n_boxes)
 			b = remap[b];
@@ -442,6 +490,92 @@ vcg::Point2i storedSizeOf(const vcg::Point2i &finalSize, int maxNodeTextureSide)
 	return storedSize;
 }
 
+//How many texels of the packed texture make one of the stored texture, along the axis that is made
+//the smallest
+double downscaleOf(const vcg::Point2i &finalSize, int maxNodeTextureSide) {
+	const vcg::Point2i storedSize = storedSizeOf(finalSize, maxNodeTextureSide);
+	return std::max({1.0, double(finalSize[0]) / double(storedSize[0]), double(finalSize[1]) / double(storedSize[1])});
+}
+
+//The gutter of a chart: the texels of its own colour packed on each side of it, in the packed
+//texture that is made `downscale` times smaller to be stored. A flat chart has FLAT_CHART_GUTTER
+//texels of the stored texture. A chart with texture area has none, and is packed as it always was:
+//its triangles read texels inside its rectangle, which is cut a texel wider than they reach.
+int chartGutter(bool flat, double downscale) {
+	return flat ? int(std::ceil(FLAT_CHART_GUTTER * downscale)) : 0;
+}
+
+//The most times the charts are packed with the gutters that the previous packing asks for
+const int MAX_GUTTER_PACKINGS = 4;
+
+//Packs the charts with their gutters, and the white square of the faces without a texture after them
+//when plainChart. The gutters depend on how much the packed texture is made smaller, which they make
+//larger: the charts are packed again with the gutters that a packing asks for, until they have them or
+//MAX_GUTTER_PACKINGS times, and the last packing that fits is kept. When the gutters do not fit at all,
+//the charts are packed without them, as before there were any. A node without flat charts is packed
+//once, with no gutter. The mapping is the corner of each chart, inside its gutter. False when the
+//charts do not fit.
+bool packCharts(const Charts &charts, const ChartRects &rects, bool plainChart, int maxNodeTextureSide, Packing &packing) {
+	const size_t count = rects.sizes.size();
+	const bool anyFlat = std::find(charts.flat.begin(), charts.flat.end(), true) != charts.flat.end();
+	auto packWith = [&](const std::vector<int> &gutters, Packing &into) {
+		std::vector<vcg::Point2i> sizes = rects.sizes;
+		for(size_t b = 0; b < count; b++)
+			sizes[b] += vcg::Point2i(2 * gutters[b], 2 * gutters[b]);
+		if(plainChart)
+			sizes.push_back(vcg::Point2i(PLAIN_CHART_SIDE, PLAIN_CHART_SIDE));
+		if(!packRects(sizes, into))
+			return false;
+		into.gutters = gutters;
+		return true;
+	};
+	auto guttersFor = [&](double downscale) {
+		std::vector<int> gutters(count, 0);
+		for(size_t b = 0; b < count; b++)
+			gutters[b] = chartGutter(charts.flat[b], downscale);
+		return gutters;
+	};
+
+	bool packed = false;
+	if(anyFlat) {
+		std::vector<int> gutters = guttersFor(1.0);
+		for(int attempt = 0; attempt < MAX_GUTTER_PACKINGS; attempt++) {
+			Packing tried;
+			if(!packWith(gutters, tried))
+				break;
+			packing = std::move(tried);
+			packed = true;
+			const std::vector<int> wanted = guttersFor(downscaleOf(packing.finalSize, maxNodeTextureSide));
+			if(wanted == gutters)
+				break;
+			gutters = wanted;
+		}
+	}
+	if(!packed && !packWith(std::vector<int>(count, 0), packing))
+		return false;
+	for(size_t b = 0; b < count && b < packing.mapping.size(); b++)
+		packing.mapping[b] += vcg::Point2i(packing.gutters[b], packing.gutters[b]);
+	return true;
+}
+
+//Gives each chart's gutter the colour of the chart's texels next to it: each texel of the gutter
+//repeats the nearest texel of the chart
+void fillGutters(Image &image, const ChartRects &rects, const Packing &packing) {
+	for(size_t b = 0; b < rects.sizes.size() && b < packing.mapping.size(); b++) {
+		const int gutter = packing.gutters[b];
+		if(gutter <= 0)
+			continue;
+		const vcg::Point2i &corner = packing.mapping[b];
+		const vcg::Point2i &size = rects.sizes[b];
+		for(int y = corner[1] - gutter; y < corner[1] + size[1] + gutter; y++) {
+			const uint32_t *from = image.scanLine(std::clamp(y, corner[1], corner[1] + size[1] - 1));
+			uint32_t *to = image.scanLine(y);
+			for(int x = corner[0] - gutter; x < corner[0] + size[0] + gutter; x++)
+				to[x] = from[std::clamp(x, corner[0], corner[0] + size[0] - 1)];
+		}
+	}
+}
+
 //Points the texture coordinates of the mesh into the node texture, where each chart has been
 //packed: the texel of the chart's repeat each coordinate falls on, from the corner of its rectangle.
 //The vertices of no chart (those of the faces without a texture) point at the middle of the white
@@ -634,10 +768,7 @@ std::shared_ptr<const TexturePlan> NodeTextureBaker::plan(TMesh &mesh, int level
 		//are to be made smaller anyway
 		if(!smallest && maxNodeTextureSide_ > 0 && wrappedTexels(plan.rects) > maxTexels)
 			continue;
-		std::vector<vcg::Point2i> sizes = plan.rects.sizes;
-		if(plan.plainChart)
-			sizes.push_back(vcg::Point2i(PLAIN_CHART_SIDE, PLAIN_CHART_SIDE));
-		if(packRects(sizes, plan.packing))
+		if(packCharts(plan.charts, plan.rects, plan.plainChart, maxNodeTextureSide_, plan.packing))
 			break;
 		const bool repeats = std::find(plan.rects.wrapped.begin(), plan.rects.wrapped.end(), true) != plan.rects.wrapped.end();
 		if(!repeats || smallest) {
@@ -719,6 +850,7 @@ public:
 			const vcg::Point2i &corner = plan_->packing.mapping[plan_->rects.sizes.size()];
 			image_.draw(corner[0], corner[1], white);
 		}
+		fillGutters(image_, plan_->rects, plan_->packing);
 		smallerRepeats_.clear();
 		return std::move(image_);
 	}
@@ -851,13 +983,16 @@ NodeTexture NodeTextureBaker::finish(TMesh &mesh, TextureDrawing &drawing) const
 	//the alpha of a cutout, averaged by the levels and by the downscaling, is cut at half: the node
 	//texture is drawn or cut out, texel by texel
 	image.binarizeAlpha();
-	std::vector<UvTriangle> triangles;
+	//the triangles of the flat charts read the texels along their edges
+	std::vector<UvTriangle> triangles, lines;
 	triangles.reserve(mesh.face.size());
 	for(auto &face: mesh.face) {
 		if(face.IsD()) continue;
-		triangles.push_back({face.V(0)->T().P(), face.V(1)->T().P(), face.V(2)->T().P()});
+		const int chart = plan.charts.ofVertex[face.V(0) - &*mesh.vert.begin()];
+		const bool flat = chart >= 0 && chart < int(plan.charts.flat.size()) && plan.charts.flat[chart];
+		(flat ? lines : triangles).push_back({face.V(0)->T().P(), face.V(1)->T().P(), face.V(2)->T().P()});
 	}
-	blankUndrawnTexels(image, triangles);
+	blankUndrawnTexels(image, triangles, lines);
 	result.image = image;
 	return result;
 }

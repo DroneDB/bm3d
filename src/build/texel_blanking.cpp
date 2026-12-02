@@ -14,13 +14,31 @@ namespace bm3d::detail {
 
 namespace {
 
-//The texels around the triangles that are kept as they are: bilinear filtering and the first
-//mipmap levels read them along the edges of the triangles.
-const int TEXEL_MARGIN = 4;
+//Marks the texels that the segment from (x0, y0) to (x1, y1), in pixel units, goes through: at every
+//half texel along it
+void markSegment(std::vector<uint8_t> &drawn, int width, int height, float x0, float y0, float x1, float y1) {
+	const float dx = x1 - x0, dy = y1 - y0;
+	const float length = std::max(std::abs(dx), std::abs(dy));
+	if(!std::isfinite(length))
+		return;
+	const int steps = int(std::ceil(std::min(2.0f * length, 4.0f * float(width + height))));
+	for(int i = 0; i <= steps; i++) {
+		const float t = steps > 0 ? float(i) / float(steps) : 0.0f;
+		const int px = std::min(width - 1, std::max(0, int(x0 + t * dx)));
+		const int py = std::min(height - 1, std::max(0, int(y0 + t * dy)));
+		drawn[size_t(py) * width + px] = 1;
+	}
+}
+
+//Where a texture coordinate falls in the image, in pixel units (row 0 is at the top, v = 1)
+void pixelOf(const vcg::Point2f &uv, int width, int height, float &x, float &y) {
+	x = uv[0] * width;
+	y = (1.0f - uv[1]) * height;
+}
 
 } //namespace
 
-void blankUndrawnTexels(Image &image, const std::vector<UvTriangle> &triangles) {
+void blankUndrawnTexels(Image &image, const std::vector<UvTriangle> &triangles, const std::vector<UvTriangle> &lines) {
 	const int width = image.width(), height = image.height();
 	if(width <= 2*TEXEL_MARGIN || height <= 2*TEXEL_MARGIN)
 		return;
@@ -28,11 +46,8 @@ void blankUndrawnTexels(Image &image, const std::vector<UvTriangle> &triangles) 
 	//the texels whose center is inside a triangle, in pixel units of the stored image
 	for(const UvTriangle &triangle: triangles) {
 		float x[3], y[3];
-		for(int k = 0; k < 3; k++) {
-			const auto &uv = triangle[k];
-			x[k] = uv[0] * width;
-			y[k] = (1.0f - uv[1]) * height;
-		}
+		for(int k = 0; k < 3; k++)
+			pixelOf(triangle[k], width, height, x[k], y[k]);
 		const float area = (x[1]-x[0])*(y[2]-y[0]) - (x[2]-x[0])*(y[1]-y[0]);
 		const int x0 = std::max(0, int(std::floor(std::min({x[0], x[1], x[2]}))));
 		const int x1 = std::min(width - 1, int(std::ceil(std::max({x[0], x[1], x[2]}))));
@@ -58,6 +73,14 @@ void blankUndrawnTexels(Image &image, const std::vector<UvTriangle> &triangles) 
 			const int px = std::min(width - 1, std::max(0, int(x[k]))), py = std::min(height - 1, std::max(0, int(y[k])));
 			drawn[size_t(py) * width + px] = 1;
 		}
+	}
+	//the texels the edges of each line go through
+	for(const UvTriangle &line: lines) {
+		float x[3], y[3];
+		for(int k = 0; k < 3; k++)
+			pixelOf(line[k], width, height, x[k], y[k]);
+		for(int k = 0; k < 3; k++)
+			markSegment(drawn, width, height, x[k], y[k], x[(k + 1) % 3], y[(k + 1) % 3]);
 	}
 	//grow by TEXEL_MARGIN: a square around each drawn texel, rows then columns
 	std::vector<uint8_t> grown(drawn.size(), 0);

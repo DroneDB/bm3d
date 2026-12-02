@@ -134,6 +134,28 @@ TEST(TexelBlanking, theCornersOfATriangleWithNoAreaMarkTheirTexels) {
     EXPECT_NE(image.scanLine(26)[20], original(20, 26));
 }
 
+// A line (a face of a CAD export that picks the colours along a line of its texture) reads every texel
+// along it, not only those of its corners. The lines do not go through the centres of the texels,
+// which a triangle would have to cover.
+TEST(TexelBlanking, aTriangleOnALineMarksTheTexelsAlongIt) {
+    Image image = distinctImage();
+    auto uv = [](float x, float y) { return vcg::Point2f(x / kSide, 1.0f - y / kSide); };
+    blankUndrawnTexels(image, {}, {UvTriangle{uv(10.25f, 20.25f), uv(50.75f, 20.25f), uv(10.25f, 20.25f)}});
+    for (int x = 10; x <= 50; x++)
+        EXPECT_EQ(image.scanLine(20)[x], original(x, 20)) << "at " << x;
+    EXPECT_EQ(image.scanLine(24)[30], original(30, 24));
+    EXPECT_NE(image.scanLine(25)[30], original(30, 25));
+}
+
+TEST(TexelBlanking, aTriangleOnASlantedLineMarksTheTexelsAlongIt) {
+    Image image = distinctImage();
+    auto uv = [](float x, float y) { return vcg::Point2f(x / kSide, 1.0f - y / kSide); };
+    blankUndrawnTexels(image, {}, {UvTriangle{uv(10.25f, 10.75f), uv(50.25f, 50.75f), uv(30.25f, 30.75f)}});
+    for (int k = 10; k <= 50; k++)
+        EXPECT_EQ(image.scanLine(k)[k], original(k, k)) << "at " << k;
+    EXPECT_NE(image.scanLine(30)[40], original(40, 30));
+}
+
 TEST(TextureOnlyLevels, aTextureNoFinerThanItsTrianglesNeedsNoLevel) {
     EXPECT_EQ(NodeTextureBaker::textureOnlyLevels(0, 0.5f), 0);
     EXPECT_EQ(NodeTextureBaker::textureOnlyLevels(std::sqrt(3.0) / 4.0 * 10.0, 0.5f), 0);
