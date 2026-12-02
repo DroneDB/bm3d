@@ -90,6 +90,7 @@ bm3d_add_tests(bm3d_unit_tests unit
     unit/input_origin_test.cpp
     unit/input_reader_test.cpp
     unit/json_object_test.cpp
+    unit/kdtree_axes_test.cpp
     unit/level_builder_test.cpp
     unit/mesh_loader_registry_test.cpp
     unit/metadata_test.cpp

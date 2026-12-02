@@ -29,6 +29,9 @@ KDTree::KDTree(float adapt): adaptive(adapt) {
 	axes[0] = vcg::Point3f(1.0f, 0.0f, 0.0f);
 	axes[1] = vcg::Point3f(0.0f, 1.0f, 0.0f);
 	axes[2] = vcg::Point3f(0.0f, 0.0f, 1.0f);
+	//the ratio of the split goes with the axes: a tree loaded before either setter is called
+	//splits as the orthogonal one does, instead of at a ratio that was never set
+	setAxesOrthogonal();
 }
 
 void KDTree::load(Stream *stream) {
