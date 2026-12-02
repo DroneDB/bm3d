@@ -16,6 +16,9 @@
 # sanitizer sees their accesses to memory the project passes them (the image buffers), and not their
 # internals, so a report inside one of them is a mistake of the project in how it shares what it
 # gives them, not in the library. There are no suppressions here either: any report is a failure.
+# The memory tests are not built in this job (tests/CMakeLists.txt leaves them out when the flags ask
+# for the thread sanitizer): they replace operator new, which the runtime of the sanitizer defines too.
+# The address sanitizer job runs them.
 #
 # The vcpkg binary cache is the one of the linux-clang job of ci.yml, saved by whichever job gets
 # past its configure step first, even when the tests fail afterwards.
