@@ -148,6 +148,101 @@ describe('the range requests for nodes that are open at the same time', () => {
 		expect(second.context.slots.used).toBe(0);
 	});
 
+	describe('with the first node of the model, and the cache', () => {
+		const memoryStore = () => {
+			const entries = new Map();
+			return { entries, get: async (key) => entries.get(key)?.slice(0), put: async (key, url, file, bytes) => void entries.set(key, bytes), evict: async () => {} };
+		};
+
+		/** A stored model of `count` leaves; with `rootOnly`, the stored ranges of the leaves are dropped from the store. */
+		async function storedModel(count, { rootOnly = false } = {}) {
+			const store = memoryStore();
+			const first = await setupMesh({ bytes: wideModel(count, LAYOUT.INTERLEAVED), cache: store, serverOptions: { delay: 5 } });
+			await loadAll(first);
+			if (rootOnly) {
+				const rootRanges = [first.mesh.payloadRange(0), first.mesh.textureRange(first.mesh.textureOf(0))].map(([a, b]) => `${a}-${b}`);
+				for (let id = 1; id <= count; id++) {
+					for (const [a, b] of [first.mesh.payloadRange(id), first.mesh.textureRange(first.mesh.textureOf(id))]) {
+						const range = `${a}-${b}`;
+						if (rootRanges.includes(range)) continue;
+						for (const key of [...store.entries.keys()]) if (key.endsWith(`#${range}`)) store.entries.delete(key);
+					}
+				}
+			}
+			return { store, server: first.server };
+		}
+
+		/**
+		 * Two views of the model: `rooter` lists the root, `waiter` the leaves, and lists them again whenever it is told to
+		 * (as a viewer that draws on every update does), so only the wake when the root is READY can start the leaves.
+		 */
+		function views(loaded, count) {
+			const updates = { wakes: 0, atRoot: -1 }; // the times the waiter is told while none of its nodes has started: the wake, not an arrival
+			const { context, mesh } = loaded;
+			context.meshes.push(mesh);
+			const rooter = { onUpdate: () => (updates.atRoot = updates.wakes) }; // the root is READY: the wake is after this
+			const listLeaves = () => {
+				context.candidates = Array.from({ length: count }, (_, i) => ({ id: i + 1, mesh, instance: waiter, error: 49 - i, frame: 0 }));
+				context.updateCache();
+			};
+			const waiter = {
+				onUpdate: () => {
+					if (mesh.status.slice(1, mesh.sink).every((status) => status === 0)) updates.wakes++;
+					listLeaves();
+				},
+			};
+			const start = () => {
+				context.candidates = [{ id: 0, mesh, instance: rooter, error: 100, frame: 0 }, ...Array.from({ length: count }, (_, i) => ({ id: i + 1, mesh, instance: waiter, error: 49 - i, frame: 0 }))];
+				context.updateCache();
+			};
+			return { updates, start };
+		}
+
+		it('a stored model: the root comes from the cache, the gate opens, the view that waited is told and starts its nodes, no node is requested', async () => {
+			const { store, server } = await storedModel(12);
+			const loaded = await setupMesh({ cache: store, server });
+			const { context, mesh } = loaded;
+			context.limits.openRequests = 2;
+			const { updates, start } = views(loaded, 12);
+			server.requests.length = 0;
+			server.traffic.maxOpen = 0;
+			start();
+			// only the root starts, and the view of the leaves is held back
+			expect(loading(mesh)).toEqual([0]);
+			expect(mesh.waitsForFirstNode).toBe(true);
+			await until(() => mesh.status[0] === READY);
+			expect(mesh.waitsForFirstNode).toBe(false);
+			// the wake itself: nothing lists the nodes but the view that is told, and the leaves start
+			await sleep(0);
+			expect(updates.wakes).toBeGreaterThan(updates.atRoot);
+			expect(mesh.status.slice(1, mesh.sink).some((status) => status !== 0)).toBe(true); // and its nodes started
+			await until(() => context.pending === 0 && mesh.status.slice(0, mesh.sink).every((status) => status === READY));
+			expect(server.requests.filter((r) => r.range).length).toBe(0);
+			expect(server.traffic.maxOpen).toBe(0);
+			expect(loaded.errors).toEqual([]);
+			expect(context.slots.used).toBe(0);
+		});
+
+		it('a root in the cache and no other node: the others go to the server only when the root is READY', async () => {
+			const { store, server } = await storedModel(8, { rootOnly: true });
+			const loaded = await setupMesh({ cache: store, server });
+			const { context, mesh } = loaded;
+			const { updates, start } = views(loaded, 8);
+			server.requests.length = 0;
+			start();
+			expect(loading(mesh)).toEqual([0]);
+			await until(() => mesh.status[0] === READY);
+			expect(server.requests.length).toBe(0); // the root never went to the server, and nothing else was asked for before it
+			await sleep(0);
+			expect(updates.wakes).toBeGreaterThan(updates.atRoot);
+			expect(mesh.status.slice(1, mesh.sink).some((status) => status !== 0)).toBe(true);
+			await until(() => context.pending === 0 && mesh.status.slice(0, mesh.sink).every((status) => status === READY));
+			expect(server.requests.filter((r) => r.range).length).toBe(8); // a request for each leaf, none for the root
+			expect(loaded.errors).toEqual([]);
+			expect(context.slots.used).toBe(0);
+		});
+	});
+
 	it('are started for the nodes with the largest error first', async () => {
 		const loaded = await setupMesh({ bytes: wideModel(20, LAYOUT.INTERLEAVED), serverOptions: { delay: 10 } });
 		const order = [];
