@@ -4,8 +4,10 @@
 // Faces whose texture coordinates are all on one point, or all on one line, use the texture as a
 // colour picker (CAD exports do): they show the texel under that point. The node texture has to keep
 // that colour through the downscaling to its stored size and the lossy WebP the builder stores it as,
-// although such a piece of texture is only 2 or 3 texels wide and is packed next to the grey that the
-// canvas is filled with. The pieces of texture with texture area are cut and packed as before.
+// although such a piece of texture is only 1 or 2 texels wide and is packed next to the grey that the
+// canvas is filled with, and next to texels of other colours when the texture is a palette of swatches
+// one texel wide. A node of very many of them stays within a few node textures. The pieces of texture
+// with texture area are cut and packed as before.
 
 #include <algorithm>
 #include <array>
@@ -18,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include "build/build_settings.h"
+#include "build/build_workers.h"
 #include "build/node_texture_baker.h"
 #include "build/texel_blanking.h"
 #include "build/tmesh.h"
@@ -47,17 +50,57 @@ double pattern(int band, int x, int y) {
     return double(20 + x / 2 + y / 8 + band * 10);
 }
 
+// The textures after the one of `pattern` (texture 0): palettes of 16 x 16 texels, each texel a swatch
+// of one colour (see paletteIndex)
+enum Palette { kChecker = 1, kColumns = 2, kRows = 3 };
+constexpr int kPaletteSide = 16;
+
+// 16 colours of high chroma, far apart in a*b*
+constexpr int kPaletteColours[16][3] = {{230, 25, 75},  {60, 180, 75},  {255, 225, 25}, {0, 130, 200},
+                                        {245, 130, 48}, {145, 30, 180}, {70, 240, 240}, {240, 50, 230},
+                                        {210, 245, 60}, {0, 128, 128},  {170, 110, 40}, {128, 0, 0},
+                                        {0, 0, 128},    {40, 90, 20},   {255, 0, 255},  {90, 40, 0}};
+
+// The colour of texel (x, row) of a palette, the row counted from the bottom (v = 0): a different colour
+// from each of its eight neighbours in kChecker, one colour for each column in kColumns and for each row
+// in kRows
+int paletteIndex(Palette palette, int x, int row) {
+    switch (palette) {
+        case kChecker: return (x + 3 * row) % 16;
+        case kColumns: return x;
+        case kRows: return row;
+    }
+    return 0;
+}
+
+std::array<double, 3> paletteColour(Palette palette, int x, int row) {
+    const int *rgb = kPaletteColours[paletteIndex(palette, x, row)];
+    return {double(rgb[0]), double(rgb[1]), double(rgb[2])};
+}
+
 struct Baker {
     TempDir dir;
     std::vector<LoadTexture> textures;
     std::unique_ptr<NodeTextureBaker> baker;
     TMesh mesh;
 
-    explicit Baker(int maxNodeTextureSide) {
+    // workers, when not null, are the threads and the memory budget of the baker
+    explicit Baker(int maxNodeTextureSide, BuildWorkers *workers = nullptr) {
         writeBmp(dir.file("texture.bmp"), makeRaster(kTextureSide, kTextureSide, 3, pattern));
         textures.emplace_back(dir.file("texture.bmp").string());
+        for (Palette palette : {kChecker, kColumns, kRows}) {
+            const std::string name = "palette" + std::to_string(int(palette)) + ".bmp";
+            writeBmp(dir.file(name), makeRaster(kPaletteSide, kPaletteSide, 3, [palette](int band, int x, int y) {
+                         return paletteColour(palette, x, kPaletteSide - 1 - y)[band - 1];
+                     }));
+            textures.emplace_back(dir.file(name).string());
+        }
         NodeTextureBaker::Settings settings;
         settings.maxNodeTextureSide = maxNodeTextureSide;
+        if (workers) {
+            settings.executor = &workers->executor;
+            settings.budget = &workers->budget;
+        }
         baker = std::make_unique<NodeTextureBaker>(settings, Logger());
         EXPECT_TRUE(baker->addTextures(textures));
         baker->beginLevel(0, 1.0f);
@@ -87,7 +130,7 @@ struct Baker {
     }
 };
 
-Triangle triangle(float x, const float (&uv)[3][2]) {
+Triangle triangle(float x, const float (&uv)[3][2], int texture = 0) {
     Triangle t = {};
     const float corners[3][2] = {{0, 0}, {1, 0}, {0, 1}};
     for (int k = 0; k < 3; k++) {
@@ -96,7 +139,7 @@ Triangle triangle(float x, const float (&uv)[3][2]) {
         t.vertices[k].t[0] = uv[k][0];
         t.vertices[k].t[1] = uv[k][1];
     }
-    t.tex = 0;
+    t.tex = texture;
     return t;
 }
 
@@ -177,10 +220,10 @@ double deltaAb(const std::array<double, 3> &rgb, const std::array<double, 3> &tr
     return std::hypot(a[1] - b[1], a[2] - b[2]);
 }
 
-// The largest a*b* distance from the picked colour at the corners of the faces at x and along the
-// segments between them, every eighth of their length: a line chart reads all the texels on its line
-double worstAt(const Baker &baker, const Image &stored, float x) {
-    const std::array<double, 3> truth = {double(kPick[0]), double(kPick[1]), double(kPick[2])};
+// The largest a*b* distance from `truth` (the picked colour) at the corners of the faces at x and along
+// the segments between them, every eighth of their length: a line chart reads all the texels on its line
+double worstAt(const Baker &baker, const Image &stored, float x,
+               const std::array<double, 3> &truth = {double(kPick[0]), double(kPick[1]), double(kPick[2])}) {
     const std::vector<vcg::Point2f> uvs = baker.uvsAt(x);
     EXPECT_FALSE(uvs.empty());
     double worst = 0;
@@ -251,6 +294,224 @@ TEST(FlatCharts, aChartWithTextureAreaIsCutAndPackedAsBefore) {
                 differing += int((texel >> (16 - 8 * band)) & 0xff) != int(pattern(band + 1, sx, sy));
         }
     EXPECT_EQ(differing, 0);
+}
+
+// The next mipmap level of an image, as a viewer makes it: half the side, rounded down, each texel the
+// mean of 2 x 2 (of the one row or column of a side of 1)
+Image halved(const Image &image) {
+    Image half(std::max(1, image.width() / 2), std::max(1, image.height() / 2));
+    for (int y = 0; y < half.height(); y++)
+        for (int x = 0; x < half.width(); x++) {
+            unsigned sum[3] = {0, 0, 0}, count = 0;
+            for (int dy = 0; dy < 2; dy++)
+                for (int dx = 0; dx < 2; dx++) {
+                    const int px = std::min(image.width() - 1, 2 * x + dx), py = std::min(image.height() - 1, 2 * y + dy);
+                    const uint32_t texel = image.scanLine(py)[px];
+                    sum[0] += (texel >> 16) & 0xff;
+                    sum[1] += (texel >> 8) & 0xff;
+                    sum[2] += texel & 0xff;
+                    count++;
+                }
+            half.scanLine(y)[x] = Image::rgb((sum[0] + count / 2) / count, (sum[1] + count / 2) / count, (sum[2] + count / 2) / count);
+        }
+    return half;
+}
+
+// A flat chart of a palette: where its face is placed, the colour it picks, and whether it is a point
+struct Pick {
+    float x = 0;
+    std::array<double, 3> colour = {0, 0, 0};
+    bool point = false;
+};
+
+// The faces of flat charts that pick the colours of palettes, and what they pick
+struct Picks {
+    std::vector<Triangle> triangles;
+    std::vector<Pick> picks;
+
+    // A face whose corners are at these coordinates in texels of the palette, moved by whole repeats
+    // (shiftU, shiftV), placed after the others
+    void add(Palette palette, const float (&texels)[3][2], const std::array<double, 3> &colour, bool point,
+             float shiftU = 0, float shiftV = 0) {
+        const float x = 1000.0f + 4.0f * float(picks.size());
+        float uv[3][2];
+        for (int k = 0; k < 3; k++) {
+            uv[k][0] = shiftU + texels[k][0] / kPaletteSide;
+            uv[k][1] = shiftV + texels[k][1] / kPaletteSide;
+        }
+        triangles.push_back(triangle(x, uv, palette));
+        picks.push_back({x, colour, point});
+    }
+    // A point chart on the centre of texel (x, row)
+    void point(Palette palette, int x, int row, float shiftU = 0, float shiftV = 0) {
+        const float at[3][2] = {{x + 0.5f, row + 0.5f}, {x + 0.5f, row + 0.5f}, {x + 0.5f, row + 0.5f}};
+        add(palette, at, paletteColour(palette, x, row), true, shiftU, shiftV);
+    }
+    // A line chart along column x of kColumns, from the centre of its first texel to that of its last
+    void column(int x) {
+        const float at[3][2] = {{x + 0.5f, 0.5f}, {x + 0.5f, kPaletteSide - 0.5f}, {x + 0.5f, kPaletteSide / 2.0f}};
+        add(kColumns, at, paletteColour(kColumns, x, 0), false);
+    }
+    // A line chart along row `row` of kRows, from the centre of its first texel to that of its last
+    void row(int row) {
+        const float at[3][2] = {{0.5f, row + 0.5f}, {kPaletteSide - 0.5f, row + 0.5f}, {kPaletteSide / 2.0f, row + 0.5f}};
+        add(kRows, at, paletteColour(kRows, 0, row), false);
+    }
+};
+
+// The worst a*b* distances of the flat charts from the colours they pick: in the node texture as it is
+// baked, and stored as lossy WebP and decoded, at level 0 and, for the point charts, at the next mipmap
+// level
+struct Worst {
+    double baked = 0;
+    double points = 0;
+    double pointsLevel1 = 0;
+    double lines = 0;
+};
+
+Worst worstOf(const Baker &baker, const NodeTexture &node, const Picks &picks) {
+    const Image stored = storedAndDecoded(node.image);
+    const Image mip = halved(stored);
+    Worst worst;
+    for (const Pick &pick : picks.picks) {
+        worst.baked = std::max(worst.baked, worstAt(baker, node.image, pick.x, pick.colour));
+        double &lossy = pick.point ? worst.points : worst.lines;
+        lossy = std::max(lossy, worstAt(baker, stored, pick.x, pick.colour));
+        if (pick.point)
+            worst.pointsLevel1 = std::max(worst.pointsLevel1, worstAt(baker, mip, pick.x, pick.colour));
+    }
+    return worst;
+}
+
+// The node texture as it is baked shows each flat chart in the colour it picks, to the rounding of the
+// downscaling. Stored as lossy WebP, a point chart is within kMaxDeltaAb of it, also at the next mipmap
+// level, where the gutter of TEXEL_MARGIN texels is two texels. A line chart is longer, and its gutter
+// lies against more of the charts packed around it: at a quarter of the size the 8 x 8 colour blocks of
+// WebP (16 x 16 texels) take in the saturated colours of unrelated charts packed next to it, which
+// ring in its colour by up to 6.1 here (from the codec: the texture as baked is exact). A chart that was
+// cut with the swatches beside the one it picks was 90 to 150 off.
+constexpr double kMaxDeltaAbBaked = 0.5;
+constexpr double kMaxDeltaAbLossyLines = 7.0;
+
+void expectTheColoursPicked(const Baker &baker, const NodeTexture &node, const Picks &picks) {
+    const Worst worst = worstOf(baker, node, picks);
+    const std::string size = "node texture " + std::to_string(node.image.width()) + " x " + std::to_string(node.image.height());
+    EXPECT_LE(worst.baked, kMaxDeltaAbBaked) << "as baked, " << size;
+    EXPECT_LE(worst.points, kMaxDeltaAb) << "point charts, " << size;
+    EXPECT_LE(worst.pointsLevel1, kMaxDeltaAb) << "point charts at the next mipmap level, " << size;
+    EXPECT_LE(worst.lines, kMaxDeltaAbLossyLines) << "line charts, " << size;
+}
+
+// Point and line charts that pick swatches one texel wide out of palettes (MagicaVoxel and CAD exports
+// use a palette of 256 x 1 texels), on the centres of their texels, among them those at the edges of the
+// palette: the node texture keeps the colour each picks, and not that of the swatches beside it, through
+// the downscaling and lossy WebP. A chart was cut with a texel more on each side, which its gutter
+// repeated around it: the colours beside the swatch it picks.
+TEST_P(FlatCharts, aChartThatPicksASwatchOfOneTexelKeepsItsColourAndNotThatOfTheSwatchesBesideIt) {
+    Baker baker(GetParam());
+    Picks picks;
+    for (int x = 0; x < kPaletteSide; x++)
+        picks.point(kChecker, x, (7 * x + 3) % kPaletteSide);
+    for (int x : {0, 3, 7, 12, 15})
+        picks.column(x);
+    for (int row : {0, 5, 10, 15})
+        picks.row(row);
+    std::vector<Triangle> triangles = areaChart();
+    triangles.insert(triangles.end(), picks.triangles.begin(), picks.triangles.end());
+    expectTheColoursPicked(baker, baker.bake(triangles), picks);
+}
+
+// The same for flat charts outside the unit square: points moved by whole repeats of their palette, and
+// lines that run over an edge of it, which are cut from the palette repeated as a tile
+TEST_P(FlatCharts, aChartThatPicksASwatchOutsideTheUnitSquareKeepsItsColour) {
+    Baker baker(GetParam());
+    Picks picks;
+    picks.point(kChecker, 5, 9, 3.0f, 0.0f);
+    picks.point(kChecker, 1, 14, -2.0f, 1.0f);
+    picks.point(kChecker, 14, 2, 1.0f, -3.0f);
+    // a row from u = 0.75 to 1.25, and a column from v = 0.875 to 1.125
+    const float acrossU[3][2] = {{12.0f, 6.5f}, {20.0f, 6.5f}, {16.0f, 6.5f}};
+    picks.add(kRows, acrossU, paletteColour(kRows, 0, 6), false);
+    const float acrossV[3][2] = {{9.5f, 14.0f}, {9.5f, 18.0f}, {9.5f, 16.0f}};
+    picks.add(kColumns, acrossV, paletteColour(kColumns, 9, 0), false);
+    std::vector<Triangle> triangles = areaChart();
+    triangles.insert(triangles.end(), picks.triangles.begin(), picks.triangles.end());
+    expectTheColoursPicked(baker, baker.bake(triangles), picks);
+}
+
+// A chart whose texture coordinates are on one line up to a millionth of the texture is flat, and gets a
+// gutter; a long thin chart that is higher than that has texture area, and is cut as one. Each is alone in
+// its node, along the centre of a row of the 512 texels of the texture, from u = 0.1 to 0.9.
+TEST(FlatCharts, aChartIsFlatUpToAMillionthOfItsTextureAndNotAbove) {
+    const float v = 256.5f / kTextureSide;
+    auto heightOfNodeTexture = [v](float height) {
+        Baker baker(1024);
+        const float uv[3][2] = {{0.1f, v}, {0.9f, v}, {0.5f, v + height}};
+        return baker.bake({triangle(0, uv)}).image.height();
+    };
+    // the row it is on, and TEXEL_MARGIN texels of gutter on each side
+    EXPECT_EQ(heightOfNodeTexture(0.0f), 1 + 2 * TEXEL_MARGIN);
+    EXPECT_EQ(heightOfNodeTexture(1e-7f), 1 + 2 * TEXEL_MARGIN);
+    // its box (a hundredth of a texel high, or a fifth) and a texel more on each side, no gutter
+    EXPECT_EQ(heightOfNodeTexture(2e-5f), 3);
+    EXPECT_EQ(heightOfNodeTexture(4e-4f), 3);
+}
+
+// A node of very many point charts: each one's gutter takes at least 8 x 8 texels of the stored texture,
+// so that past about 13000 in a node texture of 1024 they do not fit, and packing them with the gutters
+// that each packing asks for only made the packing grow, to 2944 texels a side for 16384 charts (and up
+// to 17536). They are packed without gutters instead, and the canvas stays within a few node textures;
+// with fewer of them they keep their gutters.
+struct ManyPoints {
+    static constexpr int kMaxSide = 1024;
+    BuildWorkers workers{1, uint64_t(1) << 30};
+    Baker baker{kMaxSide, &workers};
+    Picks picks;
+    NodeTexture node;
+
+    explicit ManyPoints(int count) {
+        for (int i = 0; i < count; i++)
+            picks.point(kChecker, i % kPaletteSide, i / kPaletteSide % kPaletteSide);
+        node = baker.bake(picks.triangles);
+    }
+};
+
+TEST(FlatCharts, aNodeOfVeryManyPointChartsIsPackedWithinAFewNodeTexturesWithoutGutters) {
+    constexpr int kCharts = 16384;
+    ManyPoints many(kCharts);
+    // the canvas the node is drawn on and its copy, 4 bytes a texel, may take 4 times the texels of the
+    // first square of the packing (1096 a side, more than the 1024 of the node texture); the reads of
+    // the palette take a few kilobytes
+    constexpr uint64_t kSmallestPackingSide = 1096;
+    const uint64_t bound = 2 * 4 * 4 * kSmallestPackingSide * kSmallestPackingSide + (uint64_t(1) << 20);
+    EXPECT_LE(many.workers.budget.peak(), bound);
+    // without gutters: the node texture has about a texel for each chart
+    EXPECT_LE(int64_t(many.node.image.width()) * many.node.image.height(), 2 * kCharts);
+    // and the same again
+    ManyPoints again(kCharts);
+    ASSERT_EQ(again.node.image.width(), many.node.image.width());
+    ASSERT_EQ(again.node.image.height(), many.node.image.height());
+    for (int y = 0; y < many.node.image.height(); y++)
+        ASSERT_TRUE(std::equal(again.node.image.scanLine(y), again.node.image.scanLine(y) + again.node.image.width(),
+                               many.node.image.scanLine(y)));
+    for (const Pick &pick : many.picks.picks)
+        ASSERT_EQ(again.baker.uvsAt(pick.x), many.baker.uvsAt(pick.x));
+}
+
+TEST(FlatCharts, aNodeOfAThousandPointChartsKeepsTheirGutters) {
+    ManyPoints many(1024);
+    int other = 0;
+    for (const Pick &pick : many.picks.picks) {
+        const vcg::Point2f uv = many.baker.uvsAt(pick.x).at(0);
+        const int x = int(uv[0] * many.node.image.width()), y = int((1.0f - uv[1]) * many.node.image.height());
+        const uint32_t picked = Image::rgb(unsigned(pick.colour[0]), unsigned(pick.colour[1]), unsigned(pick.colour[2]));
+        for (int dy = -TEXEL_MARGIN; dy <= TEXEL_MARGIN; dy++)
+            for (int dx = -TEXEL_MARGIN; dx <= TEXEL_MARGIN; dx++) {
+                const int px = std::clamp(x + dx, 0, many.node.image.width() - 1), py = std::clamp(y + dy, 0, many.node.image.height() - 1);
+                other += many.node.image.scanLine(py)[px] != picked;
+            }
+    }
+    EXPECT_EQ(other, 0) << "node texture " << many.node.image.width() << " x " << many.node.image.height();
 }
 
 }  // namespace

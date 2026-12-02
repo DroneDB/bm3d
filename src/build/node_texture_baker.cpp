@@ -108,15 +108,15 @@ const int MIN_WRAPPED_CHART_SIDE = 64;
 const int PLAIN_CHART_SIDE = 16;
 
 //The texels of the stored node texture that a flat chart (see Charts::flat) has of its own colour on
-//each side. Such a chart is cut 2 or 3 texels wide, and next to it lay the grey that the canvas is
-//filled with, which the blanking keeps that close to a triangle: the downscaling to the stored size
-//averaged the chart with it, and lossy WebP stores the colour at half the resolution and decodes a
-//texel from the next colour sample too, so the chart lost about half its chroma (orange came out
-//grey-mauve). The gutter covers the colour sample of the chart's texels and the next one (two texels),
-//the texel more that a viewer's bilinear filter reads, and the texel at the edge of the gutter that the
-//downscaling averages with what lies beyond. That is the margin the blanking keeps around a triangle,
-//so that the texels that far from the chart's triangles are its own colour, and a wider gutter would
-//be blanked.
+//each side. Such a chart is cut as the texels it reads (one or two across, see chartRects); without a
+//gutter the grey that the canvas is filled with lies next to it, which the blanking keeps that close to
+//a triangle: the downscaling to the stored size averaged the chart with it, and lossy WebP stores the
+//colour at half the resolution and decodes a texel from the next colour sample too, so the chart lost
+//about half its chroma (orange came out grey-mauve). The gutter covers the colour sample of the chart's
+//texels and the next one (two texels), the texel more that a viewer's bilinear filter reads, and the
+//texel at the edge of the gutter that the downscaling averages with what lies beyond. That is the margin
+//the blanking keeps around a triangle, so that the texels that far from the chart's triangles are its
+//own colour, and a wider gutter would be blanked.
 const int FLAT_CHART_GUTTER = TEXEL_MARGIN;
 
 //Where each chart goes in the node texture: the corner of its rectangle, and the texels of its own
@@ -316,10 +316,29 @@ SpanPlacement placeSpan(float low, float high, int texels) {
 	return {std::floor(low), true};
 }
 
-//The rectangle of texels that each chart is cut from: its box with a texel more on every side,
-//snapped outwards to whole texels. A chart inside the unit square is cut from the texels of `level`
-//(the rectangle kept inside them); one that runs over an edge of its texture from the texture repeated
-//(see ChartRects), at most maxWrappedSide texels on a side.
+//The weight below which a texel that a bilinear filter reads is left out of a flat chart: it changes a
+//colour of 8 bits by less than one step. A coordinate meant to be on the centre of a texel is a float a
+//little off it, and would otherwise bring the texel next to it.
+const double NEGLIGIBLE_BILINEAR_WEIGHT = 1.0 / 256.0;
+
+//The texels that a viewer's bilinear filter reads at the coordinates from low to high along one axis,
+//in texels of the texture: the texel under a coordinate on the centre of a texel, the two whose centres
+//are on either side of one that is not. first is the first of them and count how many there are; first
+//may be outside the texture, which repeats.
+void bilinearTexels(double low, double high, int &first, int &count) {
+	first = int(std::floor(low - 0.5 + NEGLIGIBLE_BILINEAR_WEIGHT));
+	const int last = int(std::ceil(high - 0.5 - NEGLIGIBLE_BILINEAR_WEIGHT));
+	count = std::max(1, last - first + 1);
+}
+
+//The rectangle of texels that each chart is cut from. A chart with texture area is cut as its box with a
+//texel more on every side, snapped outwards to whole texels. A flat chart (see Charts::flat) is cut as the
+//texels a bilinear filter reads at its coordinates (see bilinearTexels), and no more: its gutter repeats
+//the texels at the edge of its rectangle (see fillGutters), so that a texel more would put the colour of
+//the next texel around it, which the downscaling and the colour samples of WebP then mix with the one it
+//picks (a palette of swatches one texel wide). A chart inside the unit square is cut from the texels of
+//`level` (the rectangle kept inside them); one that runs over an edge of its texture from the texture
+//repeated (see ChartRects), at most maxWrappedSide texels on a side.
 ChartRects chartRects(const Charts &charts, const TexAtlas &atlas, int level, int maxWrappedSide) {
 	ChartRects rects;
 	rects.sizes.resize(charts.boxes.size());
@@ -349,17 +368,34 @@ ChartRects chartRects(const Charts &charts, const TexAtlas &atlas, int level, in
 			box.max -= rects.shifts[b];
 		}
 
+		const bool flat = !box.IsNull() && charts.flat[b];
 		if(rects.wrapped[b]) {
 			for(int k = 0; k < 2; k++) {
 				const double span = (double(box.max[k]) - double(box.min[k])) * period[k] + 2;
 				if(span > maxWrappedSide)
 					period[k] = std::max(1, int(period[k] * (maxWrappedSide - 2) / (span - 2)));
-				origin[k] = int(std::floor(double(box.min[k]) * period[k])) - 1;
-				size[k] = int(std::ceil(double(box.max[k]) * period[k])) + 1 - origin[k];
+				if(flat) {
+					bilinearTexels(double(box.min[k]) * period[k], double(box.max[k]) * period[k], origin[k], size[k]);
+				} else {
+					origin[k] = int(std::floor(double(box.min[k]) * period[k])) - 1;
+					size[k] = int(std::ceil(double(box.max[k]) * period[k])) + 1 - origin[k];
+				}
 				//a repeat of one texel is the mean colour of the texture: the chart is that colour
 				//however many repeats it spans, and its coordinates stop at the last texel
 				if(period[k] == 1)
 					size[k] = std::min(size[k], maxWrappedSide);
+			}
+			continue;
+		}
+
+		if(flat) {
+			//inside the texture: a coordinate within half a texel of its edge reads the texel at the edge
+			const int texels[2] = {int(w), int(h)};
+			for(int k = 0; k < 2; k++) {
+				int first = 0, count = 1;
+				bilinearTexels(double(box.min[k]) * texels[k], double(box.max[k]) * texels[k], first, count);
+				origin[k] = std::clamp(first, 0, texels[k] - 1);
+				size[k] = std::clamp(first + count, origin[k] + 1, texels[k]) - origin[k];
 			}
 			continue;
 		}
@@ -454,10 +490,14 @@ int64_t wrappedTexels(const ChartRects &rects) {
 	return texels;
 }
 
-//Packs the rectangles in one image, in a square of 1096 texels on a side or, if they do not fit, in
-//one twice as large, up to four times. False when they do not fit in the largest.
+//The side of the first square the rectangles of a node are packed in. The packing fills it from the left
+//(see packRectangles): many small charts are packed as wide as it is, whatever the side of the node texture.
+const int SMALLEST_PACKING_SIDE = 1096;
+
+//Packs the rectangles in one image, in a square of SMALLEST_PACKING_SIDE texels on a side or, if they do
+//not fit, in one twice as large, up to four times. False when they do not fit in the largest.
 bool packRects(const std::vector<vcg::Point2i> &sizes, Packing &packing) {
-	vcg::Point2i maxSize(1096, 1096);
+	vcg::Point2i maxSize(SMALLEST_PACKING_SIDE, SMALLEST_PACKING_SIDE);
 	for(int i = 0; i < 5; i++, maxSize[0]*= 2, maxSize[1]*= 2) {
 		if(sizes.size() == 0) { //no texture!
 			packing.finalSize = vcg::Point2i(1, 1);
@@ -508,13 +548,21 @@ int chartGutter(bool flat, double downscale) {
 //The most times the charts are packed with the gutters that the previous packing asks for
 const int MAX_GUTTER_PACKINGS = 4;
 
+//How many times more texels than the largest of a stored node texture, the first square of the packing
+//and the charts without gutters a packing with gutters may take. The gutters of many flat charts (a point
+//chart of 1 texel is packed as 9 x 9 texels, and as more when the node texture is made smaller) could make
+//the packing grow at each repacking, to a canvas of gigabytes, and still not have its gutters.
+const int MAX_GUTTER_GROWTH = 4;
+
 //Packs the charts with their gutters, and the white square of the faces without a texture after them
 //when plainChart. The gutters depend on how much the packed texture is made smaller, which they make
-//larger: the charts are packed again with the gutters that a packing asks for, until they have them or
-//MAX_GUTTER_PACKINGS times, and the last packing that fits is kept. When the gutters do not fit at all,
-//the charts are packed without them, as before there were any. A node without flat charts is packed
-//once, with no gutter. The mapping is the corner of each chart, inside its gutter. False when the
-//charts do not fit.
+//larger: the charts are packed again with the gutters that a packing asks for, up to MAX_GUTTER_PACKINGS
+//times, and the first packing whose gutters are as large as it asks for is kept. When the texture is
+//made smaller to maxNodeTextureSide, the repacking stops when the gutters alone would take more texels of
+//the stored texture than it has, and when a packing is larger than MAX_GUTTER_GROWTH allows. Without a
+//packing that has its gutters (or when they do not fit), the charts are packed without gutters, as before
+//there were any. A node without flat charts is packed once, with no gutter. The mapping is the corner of
+//each chart, inside its gutter. False when the charts do not fit.
 bool packCharts(const Charts &charts, const ChartRects &rects, bool plainChart, int maxNodeTextureSide, Packing &packing) {
 	const size_t count = rects.sizes.size();
 	const bool anyFlat = std::find(charts.flat.begin(), charts.flat.end(), true) != charts.flat.end();
@@ -535,19 +583,44 @@ bool packCharts(const Charts &charts, const ChartRects &rects, bool plainChart, 
 			gutters[b] = chartGutter(charts.flat[b], downscale);
 		return gutters;
 	};
+	auto area = [](const vcg::Point2i &size) { return double(size[0]) * double(size[1]); };
+	//the texels of the stored texture the gutters take, when the packing is made `downscale` times smaller
+	auto storedGutterTexels = [&](const std::vector<int> &gutters, double downscale) {
+		double texels = 0;
+		for(size_t b = 0; b < count; b++)
+			texels += area(rects.sizes[b] + vcg::Point2i(2 * gutters[b], 2 * gutters[b])) - area(rects.sizes[b]);
+		return texels / (downscale * downscale);
+	};
+	const bool bounded = maxNodeTextureSide > 0;
+	const double storedTexels = area(vcg::Point2i(maxNodeTextureSide, maxNodeTextureSide));
+	double chartTexels = plainChart ? area(vcg::Point2i(PLAIN_CHART_SIDE, PLAIN_CHART_SIDE)) : 0.0;
+	for(const vcg::Point2i &size: rects.sizes)
+		chartTexels += area(size);
+	const double largestPacking = MAX_GUTTER_GROWTH *
+		std::max({storedTexels, area(vcg::Point2i(SMALLEST_PACKING_SIDE, SMALLEST_PACKING_SIDE)), chartTexels});
 
 	bool packed = false;
 	if(anyFlat) {
-		std::vector<int> gutters = guttersFor(1.0);
+		double downscale = 1.0;
+		std::vector<int> gutters = guttersFor(downscale);
 		for(int attempt = 0; attempt < MAX_GUTTER_PACKINGS; attempt++) {
+			if(bounded && storedGutterTexels(gutters, downscale) > storedTexels)
+				break;
 			Packing tried;
 			if(!packWith(gutters, tried))
 				break;
-			packing = std::move(tried);
-			packed = true;
-			const std::vector<int> wanted = guttersFor(downscaleOf(packing.finalSize, maxNodeTextureSide));
-			if(wanted == gutters)
+			if(bounded && area(tried.finalSize) > largestPacking)
 				break;
+			downscale = downscaleOf(tried.finalSize, maxNodeTextureSide);
+			const std::vector<int> wanted = guttersFor(downscale);
+			bool enough = true;
+			for(size_t b = 0; b < count; b++)
+				enough = enough && gutters[b] >= wanted[b];
+			if(enough) {
+				packing = std::move(tried);
+				packed = true;
+				break;
+			}
 			gutters = wanted;
 		}
 	}
