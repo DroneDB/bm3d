@@ -114,13 +114,19 @@ bm3d_add_tests(bm3d_unit_tests unit
 target_link_libraries(bm3d_unit_tests PRIVATE bm3d_corto bm3d_vcg)
 
 # The tests of the memory of the build, which replace the operator new of their program: to count
-# what is allocated, and to make an allocation fail
-bm3d_add_tests(bm3d_memory_tests unit
-    memory/allocation_failure_test.cpp
-    memory/allocations.cpp
-    memory/node_drawing_memory_test.cpp
-    memory/texture_reading_memory_test.cpp)
-target_link_libraries(bm3d_memory_tests PRIVATE bm3d_vcg)
+# what is allocated, and to make an allocation fail. A program linked with the thread sanitizer
+# cannot replace it: Clang links the sanitizer's own operators new and delete into it whole, and
+# the two definitions clash. Those tests are not built there; every other build has them.
+if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=([^ ]*,)?thread")
+    message(STATUS "The memory tests are not built: the thread sanitizer replaces operator new itself")
+else()
+    bm3d_add_tests(bm3d_memory_tests unit
+        memory/allocation_failure_test.cpp
+        memory/allocations.cpp
+        memory/node_drawing_memory_test.cpp
+        memory/texture_reading_memory_test.cpp)
+    target_link_libraries(bm3d_memory_tests PRIVATE bm3d_vcg)
+endif()
 
 bm3d_add_tests(bm3d_integration_tests integration
     integration/build_failure_test.cpp
