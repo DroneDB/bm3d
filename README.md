@@ -91,22 +91,30 @@ without Eigen, see `PROVENANCE.md`).
 
 How the decoders were chosen: `scripts/bench.py` builds a model several times with several programs,
 interleaved, and prints the median wall time, the spread, the peak memory, the size of the file and
-its SHA-256. A library is replaced by stb only if the median build is at most 3% slower and the file
-is identical. The measurements, on a 32 thread machine with `--threads 8` and a machine load between
-1.7 and 2.9, three builds each:
+its SHA-256. A decoder is kept only if it writes the same file and the median build is at most 3%
+slower. The measurements, on a 32 thread machine (NVMe disk) with `--threads 8`:
 
 | Model | Decoder | Median | Range | Peak memory | File | Same file |
 | --- | --- | --- | --- | --- | --- | --- |
-| 72 PNG textures, 224k triangles | libpng | 112.3 s | 111.5 to 113.0 s | 4326 MiB | 358,059,008 bytes | reference |
-| | stb | 109.7 s (-2.3%) | 109.6 to 111.6 s | 4583 MiB (+6%) | 358,059,008 bytes | yes |
-| the same textures as JPEG (quality 90) | libjpeg-turbo | 99.0 s | 99.0 to 99.0 s | 4286 MiB | 350,393,600 bytes | reference |
+| 72 PNG textures, 224k triangles, 1.56 gigapixels (5 builds each, 2026-12-18) | stb (bm3d 1.4.0) | 32.39 s | 31.85 to 32.91 s | 5097 MiB | 356,635,184 bytes | reference |
+| | libpng, by rows (bm3d 1.5.0) | 29.26 s (-9.7%) | 29.21 to 29.71 s | 5219 MiB (+2.4%) | 356,635,184 bytes | yes |
+| 2 PNG textures of 24576 x 24576 pixels, 352k triangles (3 builds each, 2026-12-18) | stb (bm3d 1.4.0) | refused: "too large" | | | | |
+| | libpng, by rows (bm3d 1.5.0) | 20.15 s | 20.11 to 20.29 s | 4484 MiB | 97,924,226 bytes | |
+| the same textures as JPEG (quality 95) (3 builds each, 2026-12-18) | libjpeg-turbo, whole (bm3d 1.4.0) | 14.86 s | 14.85 to 15.19 s | 6361 MiB | 101,748,818 bytes | reference |
+| | libjpeg-turbo, by rows (bm3d 1.5.0) | 14.91 s (+0.3%) | 14.83 to 15.18 s | 4225 MiB (-34%) | 101,937,402 bytes | no (spilled tiles) |
+| 72 textures as JPEG (quality 90) (3 builds each, 2026-10-26) | libjpeg-turbo | 99.0 s | 99.0 to 99.0 s | 4286 MiB | 350,393,600 bytes | reference |
 | | stb | 99.2 s (+0.1%) | 99.1 to 99.2 s | 4542 MiB (+6%) | 350,339,840 bytes | no |
 
-stb keeps the whole decoded picture in memory next to the one it hands to the builder, which is the
-6% more memory; libpng wrote its rows into the picture directly. PNG went back to libpng in 1.5.0, for the
-textures that stb cannot read (see the changelog for what that costs). stb is also the decoder of pictures
-that come from the user, so the robustness tests damage a PNG texture at random, and the sanitizer
-workflow runs them.
+PNG was read by stb until 1.4.0: on 2026-10-26 stb built the first model 2.3% faster than libpng, with
+the same file. stb counts the sizes of a picture in 32 bit integers and cannot read a texture whose
+pixels take more than 2 GiB, so PNG went back to libpng in 1.5.0, which writes each row into the
+picture, or into the tiles, as it decodes it: the first model is now built 9.7% faster than with stb,
+with the same file. A texture read in rows (the second and third models: each
+texture is more than 2 GB of pixels) takes one row of tiles instead of the whole picture; with JPEG
+the file differs in a few node textures, because the cache spills other tiles (see the changelog). JPEG
+stays with libjpeg-turbo: stb's JPEG decoder is as fast but rounds differently, so the output changed.
+libpng is also the decoder of pictures that come from the user, so the robustness tests damage a PNG
+texture at random, and the sanitizer workflow runs them.
 
 ## 4. Command line
 
