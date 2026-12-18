@@ -12,10 +12,12 @@
 
 #include <gtest/gtest.h>
 
+#include "build/texpyramid.h"
 #include "common/error.h"
 #include "io/image/image_decoder.h"
 #include "io/image/image_encoder.h"
 #include "io/image/jpeg_codec.h"
+#include "io/image/png_decoder.h"
 #include "io/image/stb_decoder.h"
 #include "io/image/tiff_decoder.h"
 #include "io/image/webp_codec.h"
@@ -107,9 +109,9 @@ TEST(ImageDecoderRegistry, theStandardRegistryTellsTheFormatsByTheirSignature) {
     EXPECT_NE(dynamic_cast<const WebpDecoder*>(registry.find(webp.data(), webp.size())), nullptr);
     for (const char* tiff : {"II*\0", "MM\0*", "II+\0", "MM\0+"})
         EXPECT_NE(dynamic_cast<const TiffDecoder*>(registry.find(bytes(std::string(tiff, 4)), 4)), nullptr);
-    // PNG, BMP, GIF and TGA, and whatever else, are stb's
     const std::string png = "\x89PNG\r\n\x1a\n";
-    EXPECT_NE(dynamic_cast<const StbDecoder*>(registry.find(bytes(png), png.size())), nullptr);
+    EXPECT_NE(dynamic_cast<const PngDecoder*>(registry.find(bytes(png), png.size())), nullptr);
+    // BMP, GIF and TGA, and whatever else, are stb's
     const std::string unknown = "not an image";
     EXPECT_NE(dynamic_cast<const StbDecoder*>(registry.find(bytes(unknown), unknown.size())), nullptr);
 }
@@ -175,6 +177,8 @@ TEST(ImageCost, thePixelsOfEveryFormatAreKnownFromItsHeader) {
         std::string error;
         const Image image = loadImage(pathToUtf8(file), error);
         ASSERT_FALSE(image.isNull()) << file << ": " << error;
+        EXPECT_EQ(costOf(file).width, uint64_t(image.width())) << file;
+        EXPECT_EQ(costOf(file).height, uint64_t(image.height())) << file;
         EXPECT_EQ(costOf(file).pixels, image.byteCount()) << file;
         EXPECT_EQ(costOf(file).samples, 0u) << file << " has no samples wider than 8 bits to count";
     }
@@ -184,11 +188,19 @@ TEST(ImageCost, whatADecoderKeepsBesidesThePixelsIsCounted) {
     TempDir dir;
     const uint64_t pixels = 64 * 48;
     const Raster raster = makeRaster(64, 48, 3, [](int, int x, int y) { return double((x + y) % 256); });
-    // stb has a picture of its own, of samples of 16 bits for a file of 16, and the rows of the file before
+    // libpng keeps three rows of samples, of 16 bits for a file of 16, and an interlaced image whole
     writePng(dir.file("t.png"), raster);
-    EXPECT_EQ(costOf(dir.file("t.png")).decoding, 4 * pixels);
+    EXPECT_EQ(costOf(dir.file("t.png")).decoding, 3 * 64 * 4u);
+    EXPECT_TRUE(costOf(dir.file("t.png")).inRows);
     writeRgb16Png(dir.file("t16.png"), 64, 48, std::vector<uint16_t>(64 * 48 * 3, 1000));
-    EXPECT_EQ(costOf(dir.file("t16.png")).decoding, (8 + 6 - 4) * pixels);
+    EXPECT_EQ(costOf(dir.file("t16.png")).decoding, 3 * 64 * 8u);
+    PngSpec interlaced;
+    interlaced.width = 64;
+    interlaced.height = 48;
+    interlaced.interlaced = true;
+    writeRawPng(dir.file("interlaced.png"), interlaced, std::vector<uint8_t>(64 * 48, 7));
+    EXPECT_EQ(costOf(dir.file("interlaced.png")).decoding, (48 + 2) * 64 * 4u);
+    EXPECT_FALSE(costOf(dir.file("interlaced.png")).inRows);
     // a JPEG in one scan needs a few rows, one in several the coefficients of the whole picture: with the
     // chroma at half the size, one and a half of two bytes for each pixel
     Image image(64, 48);
@@ -243,6 +255,47 @@ TEST(ImageCost, aSizeThatIsTooLargeToCountIsMoreThanAnyMemory) {
     const uint64_t most = sampleBytes(0x7fffffffu, 0x7fffffffu, 16);
     EXPECT_EQ(most, uint64_t(1) << 60);
     EXPECT_EQ(sampleBytes(~uint64_t(0), ~uint64_t(0), 4), most);
+}
+
+// A side of 65536 pixels is read, one more is not: whole or in rows, and before the pixels are made
+TEST(ImageDecoding, aTextureWithASideLongerThanTheLongestIsRefused) {
+    TempDir dir;
+    struct Case {
+        int width, height;
+        bool read;
+    };
+    const Case cases[] = {{65536, 1, true}, {1, 65536, true}, {65537, 1, false}, {1, 65537, false}};
+    for (const Case& c : cases) {
+        std::vector<fs::path> files = {dir.file("t.png")};
+        PngSpec png;
+        png.width = c.width;
+        png.height = c.height;
+        writeRawPng(files[0], png, std::vector<uint8_t>(size_t(c.width) * size_t(c.height), 90));
+#ifdef BM3D_WITH_TIFF
+        files.push_back(dir.file("t.tif"));
+        TiffSpec tiff;
+        tiff.width = c.width;
+        tiff.height = c.height;
+        tiff.bitsPerSample = 8;
+        tiff.samplesPerPixel = 3;
+        writeRawTiff(files[1], tiff, std::vector<double>(size_t(c.width) * size_t(c.height) * 3, 90));
+#endif
+        for (const fs::path& file : files) {
+            const std::string at = pathToUtf8(file) + " of " + std::to_string(c.width) + " x " + std::to_string(c.height);
+            std::string error;
+            const Image image = loadImage(pathToUtf8(file), error);
+            EXPECT_EQ(image.isNull(), !c.read) << at << ": " << error;
+            TexAtlas atlas;
+            atlas.pyramids.resize(1);
+            TileRowSink rows(atlas.pyramids[0], 0, &atlas);
+            std::string rowsError;
+            EXPECT_EQ(readImageRows(pathToUtf8(file), ToneMap(), rows, rowsError), c.read) << at << ": " << rowsError;
+            if (!c.read) {
+                EXPECT_NE(error.find("at most 65536"), std::string::npos) << at << ": " << error;
+                EXPECT_EQ(rowsError, error) << at;
+            }
+        }
+    }
 }
 
 TEST(ImageEncoder, anImageThatIsNullIsRefused) {

@@ -11,8 +11,8 @@
 
 namespace bm3d::detail {
 
-//The formats that stb reads: PNG, BMP, GIF and TGA. They have no signature in common (a TGA has
-//none), so this decoder matches every file and is the last of a registry.
+//The formats that stb reads: BMP, GIF and TGA. They have no signature in common (a TGA has none), so
+//this decoder matches every file and is the last of a registry.
 class StbDecoder: public ImageDecoder {
 public:
 	bool matches(const unsigned char *data, size_t size) const override;

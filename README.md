@@ -45,7 +45,7 @@ commits.
 ## 3. Building
 
 Requirements: a C++17 compiler (GCC, Clang or MSVC), CMake and [vcpkg](https://vcpkg.io). The
-dependencies (libjpeg-turbo, libwebp, libtiff, stb) are listed in `vcpkg.json` and
+dependencies (libjpeg-turbo, libpng, libwebp, libtiff, stb) are listed in `vcpkg.json` and
 installed by vcpkg (see Dependencies below). Point `VCPKG_ROOT` at a vcpkg checkout; when bm3d is
 the top-level project it uses vcpkg's toolchain file from there.
 
@@ -80,14 +80,14 @@ extension):
 
 | Format | Library | Why |
 | --- | --- | --- |
-| PNG, BMP, GIF, TGA | stb_image (header only, from the `stb` port) | For PNG it decoded the 72 textures of a large photogrammetry model (1.56 gigapixels) 2.3% faster than libpng and the output file was byte for byte the same (below). One header replaces libpng in the program. |
+| PNG | libpng | Hands the rows out as it decodes them, so that a texture too large to be whole in memory is read a row of tiles at a time, and has no limit of 2 GiB on the decoded image (stb counts its sizes in 32 bit integers and refuses a texture of 24576 x 24576 pixels). |
+| BMP, GIF, TGA | stb_image (header only, from the `stb` port) | Formats too small to need a library of their own. |
 | JPEG | libjpeg-turbo | stb's JPEG decoder is as fast but not the same: its inverse DCT and chroma upsampling round differently, so the output changed. libjpeg-turbo is also needed to write the JPEG tiles the texture cache spills to disk. |
 | WebP | libwebp | Reads WebP textures and writes every node texture. |
 | TIFF | libtiff (optional, `BM3D_WITH_TIFF`) | The largest of the image libraries and the one few models need. |
 
 The mesh code needs no library: corto (mesh compression) and VCGLib are in `third_party/` (VCGLib
-without Eigen, see `PROVENANCE.md`). libpng is only used by the tests, to write the PNG pictures stb cannot (a palette,
-16 bit samples, an interlaced image).
+without Eigen, see `PROVENANCE.md`).
 
 How the decoders were chosen: `scripts/bench.py` builds a model several times with several programs,
 interleaved, and prints the median wall time, the spread, the peak memory, the size of the file and
@@ -103,7 +103,8 @@ is identical. The measurements, on a 32 thread machine with `--threads 8` and a 
 | | stb | 99.2 s (+0.1%) | 99.1 to 99.2 s | 4542 MiB (+6%) | 350,339,840 bytes | no |
 
 stb keeps the whole decoded picture in memory next to the one it hands to the builder, which is the
-6% more memory; libpng wrote its rows into the picture directly. stb is also the decoder of pictures
+6% more memory; libpng wrote its rows into the picture directly. PNG went back to libpng in 1.5.0, for the
+textures that stb cannot read (see the changelog for what that costs). stb is also the decoder of pictures
 that come from the user, so the robustness tests damage a PNG texture at random, and the sanitizer
 workflow runs them.
 
@@ -153,9 +154,18 @@ workflow runs them.
   lines of `--progress` come between them, each one whole.
 - Exit codes: 0 the file was written; 1 the build failed after the input was read, or memory or
   scratch space ran out while it was read; 2 the input (the mesh or a texture its materials
-  name) is missing, unreadable or cannot be parsed, or the model is too far from the first vertex of
-  the file for its parts to be told apart (see below); 64 wrong command line.
+  name) is missing, unreadable or cannot be parsed, a texture has a side longer than 65536 pixels, or
+  the model is too far from the first vertex of the file for its parts to be told apart (see below); 64
+  wrong command line.
 - The output file appears only when the build succeeded.
+
+A texture whose header says that it takes far more memory than the others of the model (any texture of
+more than 2 GB of pixels, such as an atlas of 24576 x 24576 pixels, which is 2.4 GB) is read alone, and
+its rows go into the tiles of the texture cache as they are decoded: what it takes is one row of tiles
+of it (1024 rows of pixels) and the cache, not the whole image. The decoders of PNG and JPEG hand out
+their rows as they decode them; for an interlaced PNG, a WebP, a TIFF, a BMP, a GIF and a TGA the whole
+image is decoded first. A texture with a side longer than 65536 pixels (16 GiB of pixels for a square
+one) is refused as invalid input: its header is damaged, or it holds far more detail than a model shows.
 
 A model whose coordinates are far from 0, a survey in a projected system with a first vertex like
 `1200133.06 8179735.03 47.5`, is built around a whole number near that first vertex: the loaders

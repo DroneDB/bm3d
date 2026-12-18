@@ -345,8 +345,7 @@ bool measureTiff(const unsigned char *data, size_t size, ImageCost &cost) {
 	uint32_t width = 0, height = 0;
 	if(!file.get() || !imageSize(file.get(), width, height, error))
 		return false;
-	cost = ImageCost();
-	cost.pixels = sampleBytes(width, height, sizeof(uint32_t));
+	cost = ImageCost::ofSize(width, height);
 	cost.decoding = chunkBytes(file.get());
 	SampleLayout layout;
 	if(sampleLayout(file.get(), width, height, layout) && layout.wide())
@@ -361,7 +360,7 @@ bool readTiff(const unsigned char *data, size_t size, const ToneMap *toneMap, Im
 		return false;
 	}
 	uint32_t width = 0, height = 0;
-	if(!imageSize(file.get(), width, height, error))
+	if(!imageSize(file.get(), width, height, error) || !textureSizeAllowed(width, height, error))
 		return false;
 	SampleLayout layout;
 	if(sampleLayout(file.get(), width, height, layout))

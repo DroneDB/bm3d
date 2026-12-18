@@ -56,9 +56,8 @@ bool WebpDecoder::measure(const unsigned char *data, size_t size, ImageCost &cos
 	WebPBitstreamFeatures features;
 	if(WebPGetFeatures(data, size, &features) != VP8_STATUS_OK)
 		return false;
-	cost = ImageCost();
 	const uint64_t width = uint64_t(features.width), height = uint64_t(features.height);
-	cost.pixels = sampleBytes(width, height, sizeof(uint32_t));
+	cost = ImageCost::ofSize(width, height);
 	//a lossless image is decoded whole before its pixels are written, and so is the alpha of a lossy one
 	const int lossy = 1;
 	if(features.format != lossy)

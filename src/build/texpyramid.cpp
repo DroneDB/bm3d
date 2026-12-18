@@ -18,14 +18,22 @@ using namespace std;
 
 namespace {
 
+//What is read of the file of a texture: its alpha when the alpha that cuts it out is its own
+ImageAlpha alphaOf(const LoadTexture &file) {
+	return file.alphaFilename == file.filename ? ImageAlpha::Keep : ImageAlpha::Drop;
+}
+
+bm3d::detail::Error unreadable(const LoadTexture &file, const std::string &error) {
+	return bm3d::detail::Error("could not load texture: " + file.filename + ": " + error);
+}
+
 //The texture of a material: its colors, opaque, or with the alpha that cuts it out (its own alpha,
 //or that of a mask)
 Image loadTexture(const LoadTexture &file, const ToneMap &toneMap) {
 	std::string error;
-	const bool ownAlpha = file.alphaFilename == file.filename;
-	Image img = loadImage(file.filename, toneMap, error, ownAlpha ? ImageAlpha::Keep : ImageAlpha::Drop);
+	Image img = loadImage(file.filename, toneMap, error, alphaOf(file));
 	if(img.isNull())
-		throw bm3d::detail::Error("could not load texture: " + file.filename + ": " + error);
+		throw unreadable(file, error);
 	if(file.hasMask()) {
 		const Image mask = loadImage(file.alphaFilename, error, ImageAlpha::Keep);
 		if(mask.isNull())
@@ -70,29 +78,46 @@ Image TileRead::compose() const {
 	return image;
 }
 
-void TexLevel::init(int t, TexAtlas* c, Image& texture, int _level = 0) {
+void TexLevel::start(int t, TexAtlas *c, int w, int h, int _level) {
 	tex = t;
 	level = _level;
 	collection = c;
+	width = w;
+	height = h;
 	int side = collection->side;
-
-	width = texture.width();
-	height = texture.height();
-
 	tilew = (width-1)/side +1;
 	tileh = (height-1)/side +1;
+}
 
+int TexLevel::tileRowHeight(int y) const {
+	const int side = collection->side;
+	return std::min(side, height - y*side);
+}
+
+//the rows of tiles count from the bottom of the texture, which is the top of its file
+int TexLevel::tileRowTop(int y) const {
+	return height - (y*collection->side + tileRowHeight(y));
+}
+
+void TexLevel::addRows(const Image &rows, int top) {
+	int side = collection->side;
 	for(int y = 0; y < tileh; y++) {
+		const int isy = tileRowTop(y);
+		const int wy = tileRowHeight(y);
+		if(isy < top || isy + wy > top + rows.height())
+			continue;
 		for(int x = 0; x < tilew; x++) {
 			int sx = x*side;
 			int wx = (sx + side > width)? width - sx : side;
-			int sy = y*side;
-			int wy = (sy + side > height)? height - sy : side;
-			int isy = height - (sy + wy);
-			Image img = texture.copy(sx, isy, wx, wy).mirrored();
+			Image img = rows.copy(sx, isy - top, wx, wy).mirrored();
 			collection->addImg(TexAtlas::Index(tex, level, x + y*tilew), img);
 		}
 	}
+}
+
+void TexLevel::init(int t, TexAtlas* c, Image& texture, int _level = 0) {
+	start(t, c, texture.width(), texture.height(), _level);
+	addRows(texture, 0);
 }
 
 TileRead TexLevel::plan(int rx, int ry, int rw, int rh) {
@@ -180,6 +205,46 @@ void TexPyramid::init(int tex, TexAtlas *c, Image &texture) {
 	collection = c;
 	levels.resize(1);
 	levels[0].init(tex, collection, texture, 0);
+}
+
+TexLevel &TexPyramid::start(int tex, TexAtlas *c, int width, int height) {
+	collection = c;
+	levels.resize(1);
+	levels[0].start(tex, collection, width, height, 0);
+	return levels[0];
+}
+
+bool TileRowSink::begin(int width, int height, std::string &error) {
+	if(!textureSizeAllowed(uint64_t(std::max(width, 0)), uint64_t(std::max(height, 0)), error))
+		return false;
+	level_ = &pyramid_.start(tex_, atlas_, width, height);
+	startRow(level_->tileh - 1);
+	return true;
+}
+
+uint32_t *TileRowSink::row(int y) {
+	if(y >= top_ + rows_.height()) {
+		flush();
+		startRow(tileRow_ - 1);
+	}
+	return rows_.scanLine(y - top_);
+}
+
+void TileRowSink::end() {
+	flush();
+}
+
+void TileRowSink::startRow(int tileRow) {
+	tileRow_ = tileRow;
+	top_ = level_->tileRowTop(tileRow);
+	rows_ = Image(level_->width, level_->tileRowHeight(tileRow));
+}
+
+void TileRowSink::flush() {
+	if(rows_.isNull())
+		return;
+	level_->addRows(rows_, top_);
+	rows_ = Image();
 }
 
 TileRead TexPyramid::plan(int level, int x, int y, int w, int h) {
@@ -370,6 +435,15 @@ void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vec
 		told();
 	});
 	for(size_t i = 0; i < textures.size(); i++) {
+		//one that is read alone is read on this thread, after the others before it, and is never whole in
+		//memory; a mask is read whole, at the size of the texture
+		if(outsized[i] && !textures[i].hasMask()) {
+			decoded.commitAll();
+			readInRows(textures[i], int(i), toneMap);
+			committed++;
+			told();
+			continue;
+		}
 		const uint64_t bytes = costs[i].pixels + costs[i].decoding;
 		//what the cache, the textures in flight and their decoders take, and what the cache grows by when
 		//the next one gives it its tiles
@@ -388,6 +462,16 @@ void TexAtlas::decodeTextures(std::vector<LoadTexture> &textures, const std::vec
 		decoded.commitReady();
 	}
 	decoded.commitAll();
+}
+
+void TexAtlas::readInRows(LoadTexture &texture, int tex, const ToneMap &toneMap) {
+	TileRowSink sink(pyramids[size_t(tex)], tex, this);
+	std::string error;
+	if(!readImageRows(texture.filename, toneMap, sink, error, alphaOf(texture)))
+		throw unreadable(texture, error);
+	//the kd-tree weighs the triangles by these (see decodeTextures)
+	texture.width = uint32_t(width(tex, 0));
+	texture.height = uint32_t(height(tex, 0));
 }
 
 TileRead TexAtlas::plan(int tex, int level, int x, int y, int w, int h) {

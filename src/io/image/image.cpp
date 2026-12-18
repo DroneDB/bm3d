@@ -20,6 +20,7 @@ for more details.
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace bm3d::detail {
@@ -32,6 +33,19 @@ uint64_t sampleBytes(uint64_t width, uint64_t height, uint64_t bytes) {
 	if(width > tooMany / height || width * height > tooMany / bytes)
 		return tooMany;
 	return width * height * bytes;
+}
+
+bool textureSizeAllowed(uint64_t width, uint64_t height, std::string &error) {
+	if(width == 0 || height == 0) {
+		error = "the image is empty";
+		return false;
+	}
+	if(width > MaxTextureSide || height > MaxTextureSide) {
+		error = "the image is " + std::to_string(width) + " x " + std::to_string(height) + " pixels: a side of at most " +
+		        std::to_string(MaxTextureSide) + " pixels is read";
+		return false;
+	}
+	return true;
 }
 
 Image::Image(int width, int height) {

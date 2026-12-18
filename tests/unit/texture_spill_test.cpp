@@ -7,6 +7,7 @@
 // pixels the builder reads are the same whatever the number of threads that encode, decode and
 // make the levels smaller, and the build does not stop when one thread has to wait for work behind it.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -58,18 +59,35 @@ struct Reads {
     std::vector<uint32_t> whole, middle, corner, level1;
 };
 
-// Spills every tile (a cache that holds none), on `threads` threads, and reads what the builder reads
-Reads readSpilled(const Image& texture, int threads) {
+// Gives the texture to the atlas whole, or its rows from the top as a decoder hands them
+void giveTexture(TexAtlas& atlas, const Image& texture, bool inRows) {
+    if (!inRows) {
+        std::vector<Image> textures = {texture};
+        atlas.addTextures(textures);
+        return;
+    }
+    atlas.pyramids.resize(1);
+    TileRowSink sink(atlas.pyramids[0], 0, &atlas);
+    std::string error;
+    ASSERT_TRUE(sink.begin(texture.width(), texture.height(), error)) << error;
+    for (int y = 0; y < texture.height(); y++)
+        std::copy(texture.scanLine(y), texture.scanLine(y) + texture.width(), sink.row(y));
+    sink.end();
+    atlas.checkSpills();
+}
+
+// Reads what the builder reads from a cache of `cache` bytes, on `threads` threads
+Reads readTexture(const Image& texture, int threads, uint64_t cache, bool inRows) {
     TempDir dir;
     TexAtlas atlas;
-    atlas.cache_max = 1;
+    atlas.cache_max = cache;
     atlas.storage_prefix = bm3dtest::pathToUtf8(dir.file("tiles"));
     BuildWorkers workers(threads);
     atlas.executor = &workers.executor;
     atlas.budget = &workers.budget;
-    std::vector<Image> textures = {texture};
-    atlas.addTextures(textures);
-    EXPECT_TRUE(atlas.ram.empty()) << "every tile is spilled";
+    giveTexture(atlas, texture, inRows);
+    const bool spillsAll = cache == 1;
+    EXPECT_EQ(atlas.ram.empty(), spillsAll) << "every tile is spilled, or none";
 
     Reads reads;
     reads.whole = pixelsOf(atlas.read(0, 0, 0, 0, kWidth, kHeight));
@@ -78,8 +96,13 @@ Reads readSpilled(const Image& texture, int threads) {
     // the next level is made from the tiles read back, and spilled in its turn
     atlas.buildLevel(1, 0.5f);
     reads.level1 = pixelsOf(atlas.read(0, 1, 0, 0, atlas.width(0, 1), atlas.height(0, 1)));
-    EXPECT_TRUE(atlas.ram.empty());
+    EXPECT_EQ(atlas.ram.empty(), spillsAll);
     return reads;
+}
+
+// Spills every tile (a cache that holds none), on `threads` threads, and reads what the builder reads
+Reads readSpilled(const Image& texture, int threads) {
+    return readTexture(texture, threads, 1, false);
 }
 
 TEST(TextureSpill, anOpaqueTileComesBackAsTheJpegThatWasWrittenAndNotAsItWas) {
@@ -113,6 +136,25 @@ TEST(TextureSpill, thePixelsReadAreTheSameWhateverTheNumberOfThreads) {
             EXPECT_EQ(parallel.middle, serial.middle) << threads << " threads, cutout " << cutout;
             EXPECT_EQ(parallel.corner, serial.corner) << threads << " threads, cutout " << cutout;
             EXPECT_EQ(parallel.level1, serial.level1) << threads << " threads, cutout " << cutout;
+        }
+    }
+}
+
+// A texture read a row of tiles at a time (one too large to be whole in memory) has the tiles of the whole
+// image, whether the cache holds them or spills them
+TEST(TextureSpill, aTextureGivenInRowsHasTheTilesOfTheWholeImage) {
+    for (bool cutout : {false, true}) {
+        for (uint64_t cache : {uint64_t(1), uint64_t(1) << 30}) {
+            const Image texture = picture(cutout);
+            const Reads whole = readTexture(texture, 4, cache, false);
+            const Reads rows = readTexture(texture, 4, cache, true);
+            EXPECT_EQ(rows.whole, whole.whole) << "cache " << cache << ", cutout " << cutout;
+            EXPECT_EQ(rows.middle, whole.middle) << "cache " << cache << ", cutout " << cutout;
+            EXPECT_EQ(rows.corner, whole.corner) << "cache " << cache << ", cutout " << cutout;
+            EXPECT_EQ(rows.level1, whole.level1) << "cache " << cache << ", cutout " << cutout;
+            if (cache > 1) {
+                EXPECT_EQ(rows.whole, pixelsOf(texture.mirrored())) << "cutout " << cutout;
+            }
         }
     }
 }

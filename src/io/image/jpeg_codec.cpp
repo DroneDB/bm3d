@@ -108,8 +108,8 @@ bool measureHeader(const unsigned char *data, size_t size, ImageCost &cost) {
 		return false;
 	readHeader(decompressor, data, size);
 	jpeg_decompress_struct &info = decompressor.info;
-	cost = ImageCost();
-	cost.pixels = sampleBytes(info.image_width, info.image_height, sizeof(uint32_t));
+	cost = ImageCost::ofSize(info.image_width, info.image_height);
+	cost.inRows = true;
 	//the coefficients of an image in several scans (a progressive one) are all in memory until the last
 	if(jpeg_has_multiple_scans(&info))
 		for(int c = 0; c < info.num_components; c++)
@@ -117,8 +117,10 @@ bool measureHeader(const unsigned char *data, size_t size, ImageCost &cost) {
 	return true;
 }
 
-//false, and the reason in error, when the data is not a JPEG that can be decoded
-bool decodeInto(const unsigned char *data, size_t size, Image &image, std::string &error) {
+//Gives the rows of data to sink as they are decoded: false, and the reason in error, when the data is not a
+//JPEG that can be decoded or sink does not take its size. The calls to the sink run no libjpeg code, so an
+//exception they throw does not cross it.
+bool decodeInto(const unsigned char *data, size_t size, RowSink &sink, std::string &error) {
 	Decompressor decompressor;
 	JpegErrors errors;
 	decompressor.info.err = useErrors(errors);
@@ -135,18 +137,15 @@ bool decodeInto(const unsigned char *data, size_t size, Image &image, std::strin
 		info.out_color_space = PixelColorSpace;
 
 	jpeg_calc_output_dimensions(&info);
-	if(info.output_width == 0 || info.output_height == 0) {
-		error = "the image is empty";
+	if(!sink.begin(static_cast<int>(info.output_width), static_cast<int>(info.output_height), error))
 		return false;
-	}
-	image = Image(static_cast<int>(info.output_width), static_cast<int>(info.output_height));
 	JSAMPARRAY row = nullptr;
 	if(fourComponents)
 		row = (*info.mem->alloc_sarray)(reinterpret_cast<j_common_ptr>(&info), JPOOL_IMAGE, info.output_width * 4, 1);
 
 	jpeg_start_decompress(&info);
 	while(info.output_scanline < info.output_height) {
-		uint32_t *pixels = image.scanLine(static_cast<int>(info.output_scanline));
+		uint32_t *pixels = sink.row(static_cast<int>(info.output_scanline));
 		if(fourComponents) {
 			jpeg_read_scanlines(&info, row, 1);
 			cmykToPixels(row[0], pixels, info.output_width);
@@ -156,6 +155,7 @@ bool decodeInto(const unsigned char *data, size_t size, Image &image, std::strin
 		}
 	}
 	jpeg_finish_decompress(&info);
+	sink.end();
 	return true;
 }
 
@@ -207,7 +207,16 @@ bool JpegDecoder::matches(const unsigned char *data, size_t size) const {
 }
 
 bool JpegDecoder::decode(const unsigned char *data, size_t size, Image &image, std::string &error) const {
-	return decodeInto(data, size, image, error);
+	ImageRowSink sink(image);
+	if(decodeInto(data, size, sink, error))
+		return true;
+	image = Image();
+	return false;
+}
+
+bool JpegDecoder::decodeRows(const unsigned char *data, size_t size, const ToneMap &, RowSink &sink,
+                             std::string &error) const {
+	return decodeInto(data, size, sink, error);
 }
 
 bool JpegDecoder::measure(const unsigned char *data, size_t size, ImageCost &cost) const {

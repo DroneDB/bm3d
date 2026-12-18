@@ -4,6 +4,7 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 find_dependency(JPEG)
+find_dependency(PNG)
 if(@BM3D_WITH_TIFF@)
     find_dependency(TIFF)
 endif()

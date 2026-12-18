@@ -20,12 +20,20 @@ for more details.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace bm3d::detail {
 
 //width x height samples of `bytes` each, or so many that no memory holds them when the product is too
 //large to count (the header of a damaged file)
 uint64_t sampleBytes(uint64_t width, uint64_t height, uint64_t bytes);
+
+//The longest side of a texture that is read: 65536 pixels, 16 GiB of pixels for a square one. A file
+//whose header says more is damaged, or holds far more detail than a model can show.
+constexpr uint64_t MaxTextureSide = 65536;
+//Whether an image of width x height pixels may be read as a texture: false, and the reason in error,
+//when either side is 0 or more than MaxTextureSide
+bool textureSizeAllowed(uint64_t width, uint64_t height, std::string &error);
 
 //A true color image with an alpha channel: every pixel is 0xAARRGGBB, with colors that are not
 //multiplied by the alpha. The colors of a model are opaque (alpha 255); the alpha of a texture is a

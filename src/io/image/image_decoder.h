@@ -15,11 +15,45 @@
 
 namespace bm3d::detail {
 
-//The memory that reading an image takes, told by its header
+//The size of an image and the memory that reading it takes, told by its header
 struct ImageCost {
+	uint64_t width = 0;
+	uint64_t height = 0;
 	uint64_t pixels = 0;   //the pixels it is decoded to (an Image of its size)
 	uint64_t decoding = 0; //what the decoder keeps besides them while it decodes, at most
 	uint64_t samples = 0;  //what counting its samples wider than 8 bits takes; 0 when it has none to count
+	//Whether the decoder hands the rows to a RowSink as it decodes them (ImageDecoder::decodeRows), with
+	//no picture of its own of the whole image: false when it decodes the whole image first
+	bool inRows = false;
+
+	//The cost of an image of width x height pixels, with nothing besides its pixels
+	static ImageCost ofSize(uint64_t width, uint64_t height);
+};
+
+//What takes the rows of an image as they are decoded, from the top: begin() with the size, then row(y)
+//once for each y from 0 to height - 1, in that order (the row before is written whole when the next is
+//asked for), then end(). The pixels are 0xAARRGGBB, as those of an Image.
+class RowSink {
+public:
+	virtual ~RowSink() {}
+	//Before the first row: false, and the reason in error, when an image of this size is not taken
+	virtual bool begin(int width, int height, std::string &error) = 0;
+	//Where the width pixels of row y are written
+	virtual uint32_t *row(int y) = 0;
+	//After the last row
+	virtual void end() = 0;
+};
+
+//The sink that makes the whole image: what decode() gives
+class ImageRowSink: public RowSink {
+public:
+	explicit ImageRowSink(Image &image): image_(image) {}
+	bool begin(int width, int height, std::string &error) override;
+	uint32_t *row(int y) override { return image_.scanLine(y); }
+	void end() override {}
+
+private:
+	Image &image_;
 };
 
 //Decodes one family of image formats from data in memory. The alpha channel of an image is kept
@@ -51,6 +85,12 @@ public:
 	//decode(), with the samples wider than 8 bits mapped by toneMap; the default is decode().
 	virtual bool decodeToneMapped(const unsigned char *data, size_t size, const ToneMap &toneMap, Image &image,
 	                              std::string &error) const;
+	//Decodes data into sink, with the samples wider than 8 bits mapped by toneMap. False, and the reason in
+	//error, when it cannot be decoded or sink does not take its size; the rows given before stay given. The
+	//default decodes the whole image (decodeToneMapped) and then gives its rows: a decoder whose measure()
+	//says inRows hands them as it decodes them.
+	virtual bool decodeRows(const unsigned char *data, size_t size, const ToneMap &toneMap, RowSink &sink,
+	                        std::string &error) const;
 };
 
 //The decoders of the texture formats, in the order they are asked: the first whose matches() holds
@@ -71,8 +111,11 @@ public:
 	bool measure(const unsigned char *data, size_t size, ImageCost &cost) const;
 	//ImageDecoder::addWideSamples of the decoder that matches data; false when none does
 	bool addWideSamples(const unsigned char *data, size_t size, SampleHistogram &samples) const;
+	//ImageDecoder::decodeRows of the decoder that matches data; false, and the reason in error, when none does
+	//or it fails
+	bool decodeRows(const unsigned char *data, size_t size, const ToneMap &toneMap, RowSink &sink, std::string &error) const;
 
-	//JPEG, WebP, TIFF and, for what is left, the decoder of stb (PNG, BMP, GIF, TGA). A TIFF is
+	//JPEG, PNG, WebP, TIFF and, for what is left, the decoder of stb (BMP, GIF, TGA). A TIFF is
 	//read only when the program is built with BM3D_WITH_TIFF (the default); without it the
 	//file is refused with an error that says so.
 	static const ImageDecoderRegistry &standard();
@@ -93,6 +136,11 @@ Image loadImage(const std::string &path, std::string &error, ImageAlpha alpha = 
 Image loadImage(const std::string &path, const ToneMap &toneMap, std::string &error,
                 ImageAlpha alpha = ImageAlpha::Drop,
                 const ImageDecoderRegistry &registry = ImageDecoderRegistry::standard());
+//Reads a texture file into sink, a row at a time (see ImageDecoder::decodeRows), with its alpha as asked: false,
+//and the reason in error (UTF-8), when the file cannot be opened or read as an image
+bool readImageRows(const std::string &path, const ToneMap &toneMap, RowSink &sink, std::string &error,
+                   ImageAlpha alpha = ImageAlpha::Drop,
+                   const ImageDecoderRegistry &registry = ImageDecoderRegistry::standard());
 //What reading the texture file takes (see ImageDecoder::measure). False when its header cannot be read:
 //loading it then says why.
 bool measureImage(const std::string &path, ImageCost &cost,

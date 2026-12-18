@@ -151,6 +151,60 @@ TEST(TextureReadingMemoryOfLies, aHeaderThatSaysMoreThanTheFileHasDoesNotLetTheO
 }
 #endif
 
+// A PNG whose pixels take more than 2 GiB (more than a decoder that counts in 32 bit integers reads) is
+// read a row of tiles at a time: the memory holds the cache and a row of tiles, not the texture
+TEST(TextureReadingMemoryOfLargeTextures, aTextureOfMoreThan2GiBOfPixelsIsReadARowOfTilesAtATime) {
+    TempDir dir;
+    // black and white squares of 1000 pixels, one bit a pixel: a file of a few kilobytes
+    const int width = 46341, height = 11586;
+    const uint64_t pixels = uint64_t(4) * width * height;
+    ASSERT_GT(pixels, uint64_t(1) << 31);
+    const size_t rowBytes = (size_t(width) + 7) / 8;
+    const auto white = [](int x, int y) { return (x / 1000 + y / 1000) % 2 == 1; };
+    {
+        std::vector<uint8_t> rows(rowBytes * height, 0);
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+                if (white(x, y))
+                    rows[size_t(y) * rowBytes + size_t(x) / 8] |= uint8_t(0x80u >> (x % 8));
+        PngSpec spec;
+        spec.width = width;
+        spec.height = height;
+        spec.bitDepth = 1;
+        writeRawPng(dir.file("large.png"), spec, rows);
+    }
+    std::vector<LoadTexture> textures = {LoadTexture(pathToUtf8(dir.file("large.png")))};
+    TexAtlas atlas;
+    atlas.cache_max = kCache;
+    atlas.storage_prefix = pathToUtf8(dir.file("tiles"));
+    BuildWorkers workers(kThreads, kThreadMemory);
+    atlas.executor = &workers.executor;
+    atlas.budget = &workers.budget;
+    const uint64_t before = allocatedBytes();
+    resetPeakAllocatedBytes();
+    ASSERT_TRUE(atlas.addTextures(textures));
+    const uint64_t measured = peakAllocatedBytes() - before;
+    EXPECT_EQ(textures[0].width, uint32_t(width));
+    EXPECT_EQ(textures[0].height, uint32_t(height));
+    // a row of tiles, a tile being cut out of it, the cache and the tiles being spilled
+    const uint64_t rowOfTiles = uint64_t(4) * width * atlas.side;
+    const uint64_t tile = uint64_t(4) * atlas.side * atlas.side;
+    EXPECT_GE(measured, rowOfTiles);
+    EXPECT_LE(measured, rowOfTiles + 2 * tile + kCache + kThreads * kThreadMemory + (uint64_t(16) << 20));
+
+    // the squares, far enough from their edges that the JPEG of a spilled tile does not blur them; the
+    // pyramid keeps the bottom row first
+    for (int y : {100, 5500, height - 100})
+        for (int x : {100, 23500, width - 100}) {
+            const Image square = atlas.read(0, 0, x - 32, height - 1 - y - 32, 64, 64);
+            for (int j = 0; j < 64; j++)
+                for (int i = 0; i < 64; i++) {
+                    const int green = int((square.scanLine(j)[i] >> 8) & 0xff);
+                    ASSERT_NEAR(green, white(x, y) ? 255 : 0, 8) << "at " << x << ", " << y;
+                }
+        }
+}
+
 TEST_P(TextureReadingMemory, oneTextureIsReadHoweverLittleMemoryThereIs) {
     TempDir dir;
     writeJpeg(dir.file("t.jpg"), makeRaster(kSide, kSide, 3, [](int, int, int) { return 90.0; }));

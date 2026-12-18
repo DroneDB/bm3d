@@ -15,6 +15,7 @@
 #include "../common/scratchfile.h"
 #include "../common/work_progress.h"
 #include "../io/image/image.h"
+#include "../io/image/image_decoder.h"
 #include "../io/image/tone_map.h"
 #include "../io/mesh/meshloader.h"
 
@@ -74,6 +75,15 @@ public:
 
 	//Makes this level of texture `tex` from its image and gives the tiles to the cache
 	void init(int tex, TexAtlas *c, Image& texture, int _level);
+	//Starts this level of texture `tex`, of width x height pixels, with no tile: addRows gives them
+	void start(int tex, TexAtlas *c, int width, int height, int level);
+	//Gives the cache the tiles of the rows of tiles that lie whole in `rows`, whose first row is the row
+	//`top` of the texture (rows from the top, as an image file has them): the lowest row of tiles first, and
+	//in a row of tiles from the left
+	void addRows(const Image &rows, int top);
+	//The first row (from the top) of the texture that the row of tiles y has, and how many rows it has
+	int tileRowTop(int y) const;
+	int tileRowHeight(int y) const;
 	//The tiles the rectangle reads, which it asks of the cache in the order it needs them (this
 	//changes what the cache holds: the thread that builds does it), and a prune of the cache after
 	TileRead plan(int x, int y, int w, int h);
@@ -91,9 +101,36 @@ public:
 	std::vector<TexLevel> levels;
 
 	void init(int tex, TexAtlas *c, Image &texture);
+	//Starts level 0 of texture `tex`, whose tiles are given by TexLevel::addRows
+	TexLevel &start(int tex, TexAtlas *c, int width, int height);
 	TileRead plan(int level, int x, int y, int w, int h);
 	Image read(int level, int x, int y, int w, int h);
 	void buildLevel(int level, float scale);
+};
+
+//Takes the rows of a texture as a decoder hands them, from the top, and makes level 0 of a pyramid of
+//them one row of tiles at a time: what the texture takes in memory is one row of tiles, which the cache
+//then holds or spills as it does every tile. The tiles are those init() makes of the whole image, given
+//to the cache from the top row of tiles down.
+class TileRowSink: public RowSink {
+public:
+	TileRowSink(TexPyramid &pyramid, int tex, TexAtlas *atlas): pyramid_(pyramid), tex_(tex), atlas_(atlas) {}
+	//false, and the reason in error, when the texture is larger than a texture may be (see textureSizeAllowed)
+	bool begin(int width, int height, std::string &error) override;
+	uint32_t *row(int y) override;
+	void end() override;
+
+private:
+	void startRow(int tileRow);
+	void flush();
+
+	TexPyramid &pyramid_;
+	int tex_;
+	TexAtlas *atlas_;
+	TexLevel *level_ = nullptr;
+	int tileRow_ = 0;  //the row of tiles being filled
+	int top_ = 0;      //its first row
+	Image rows_;
 };
 
 //Collection of tex pyramids, level 0 is biggest one (bottom).
@@ -188,6 +225,9 @@ public:
 	//one (the cache and the texture that is decoded), and the limit of the budget: the size of each is told
 	//by its header before it is read. One is read in any case, and one whose header says that it is far
 	//larger than the others is read alone.
+	//A texture whose header says that it takes far more than the others is read alone, its rows given to the
+	//pyramid one row of tiles at a time as they are decoded (see TileRowSink); the decoder of a PNG or a JPEG
+	//keeps a few of its rows, the others the whole image.
 	bool addTextures(std::vector<LoadTexture> &filenames, bm3d::detail::WorkProgress *progress = nullptr);
 	TileRead plan(int tex, int level, int x, int y, int w, int h);
 	Image read(int tex, int level, int x, int y, int w, int h);
@@ -262,6 +302,8 @@ private:
 	                             const std::function<void()> &told);
 	void decodeTextures(std::vector<LoadTexture> &textures, const std::vector<TextureCost> &costs,
 	                    const ToneMap &toneMap, const std::function<void()> &told);
+	//Reads texture `tex` into its pyramid a row of tiles at a time, on this thread
+	void readInRows(LoadTexture &texture, int tex, const ToneMap &toneMap);
 	void pruneCacheLocked();
 	TaskResult<SpilledTile> spill(const Tile &tile);
 	Tile readBack(const DiskData &spilled, const ByteBudget::Hold &covered);

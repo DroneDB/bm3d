@@ -69,6 +69,7 @@ include(GNUInstallDirs)
 
 find_package(Threads REQUIRED)
 find_package(JPEG REQUIRED)
+find_package(PNG REQUIRED)
 if(BM3D_WITH_TIFF)
     find_package(TIFF REQUIRED)
 endif()
@@ -152,6 +153,7 @@ add_library(bm3d_core STATIC
     src/io/image/image.cpp
     src/io/image/image_decoder.cpp
     src/io/image/jpeg_codec.cpp
+    src/io/image/png_decoder.cpp
     src/io/image/stb_decoder.cpp
     src/io/image/tiff_decoder.cpp
     src/io/image/tone_map.cpp
@@ -182,14 +184,15 @@ target_compile_features(bm3d_core PUBLIC cxx_std_17)
 # page of the machine
 target_compile_options(bm3d_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 # The image libraries stay private: a program that links bm3d_core does not need their headers.
-# The stb headers are only included, so they are not part of the link (stb reads the PNG, BMP, GIF
-# and TGA textures; libjpeg-turbo, libwebp and, optionally, libtiff read the others).
+# The stb headers are only included, so they are not part of the link (stb reads the BMP, GIF and
+# TGA textures; libpng, libjpeg-turbo, libwebp and, optionally, libtiff read the others).
 target_include_directories(bm3d_core PRIVATE ${Stb_INCLUDE_DIR})
 target_link_libraries(bm3d_core
     PRIVATE
         bm3d_corto
         bm3d_vcg
         JPEG::JPEG
+        PNG::PNG
         WebP::webp
         Threads::Threads)
 if(BM3D_WITH_TIFF)

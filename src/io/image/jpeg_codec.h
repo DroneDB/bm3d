@@ -19,6 +19,9 @@ public:
 	bool matches(const unsigned char *data, size_t size) const override;
 	bool decode(const unsigned char *data, size_t size, Image &image, std::string &error) const override;
 	bool measure(const unsigned char *data, size_t size, ImageCost &cost) const override;
+	//the rows as they are decoded
+	bool decodeRows(const unsigned char *data, size_t size, const ToneMap &toneMap, RowSink &sink,
+	                std::string &error) const override;
 };
 
 //The image as a JPEG file: 4:2:0 chroma, 100 dpi. optimize chooses the Huffman tables for the
