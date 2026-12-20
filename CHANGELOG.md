@@ -2,6 +2,10 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
+## Unreleased
+
+- **The quotes round the name of an `mtllib` line are not part of the name.** Metashape writes `mtllib "my model.mtl"`. The quotes were taken as part of the name, so the `.mtl` was found only when it had the name of the `.obj`; with another name the model was built without its materials and textures, and nothing said so. Texture names in the `.mtl` were already read without their quotes. An `mtllib` line without a name now leaves the `.mtl` with the name of the `.obj`, as no `mtllib` line does. The file of any other model is the same as before.
+
 ## 1.5.0
 
 Textures too large to be whole in memory are read a row of tiles at a time, and PNG textures are read by libpng. A model with a texture of 24576 x 24576 pixels (an atlas that OpenDroneMap writes, 2.4 GB of pixels) was refused before ("could not load texture: ... too large", exit code 2) and is built now. A texture with a side longer than 65536 pixels is refused as invalid input. **The file of a model that has none of the textures read in rows is the same bytes as 1.4.0 writes**; the file of a model that has one has the same geometry and differs in a few node textures (below).
