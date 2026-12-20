@@ -57,12 +57,7 @@ uint32_t channel(float value) {
 
 //The file name a map line gives (after its keyword), without the quotes some exporters put round it
 std::string mapFileName(const std::string &line) {
-	std::string name = text::trimmed(text::afterFirstWord(line));
-	if (!name.empty() && name.front() == '"')
-		name.erase(0, 1);
-	if (!name.empty() && name.back() == '"')
-		name.pop_back();
-	return name;
+	return text::unquoted(text::trimmed(text::afterFirstWord(line)));
 }
 
 //The colour of a vertex line, from what follows its x y z: `v x y z r g b` has one, `v x y z`
@@ -156,8 +151,9 @@ void ObjLoader::readMTL() {
 			if(strncmp(line, "mtllib", 6) != 0)
 				continue;
 
-			std::string m = text::trimmed(length > 7 ? std::string(line + 7) : std::string());
-			m = joinPath(parentPath(filename), m);
+			std::string m = text::unquoted(text::trimmed(length > 7 ? std::string(line + 7) : std::string()));
+			if (!m.empty()) //an empty name is the folder of the .obj, which exists
+				m = joinPath(parentPath(filename), m);
 			if (pathExists(m))
 				mtl = m;
 			break;

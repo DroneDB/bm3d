@@ -49,4 +49,28 @@ TEST(ObjMaterials, anAlphaWithoutATextureIsNoTexture) {
     EXPECT_TRUE(loader.hasColors());
 }
 
+// Metashape writes the names of the .mtl and of the textures in quotes, which are not part of the
+// names. The .mtl has another name than the .obj, as that one is read whatever the mtllib line says.
+TEST(ObjMaterials, theQuotesRoundAFileNameAreNotPartOfIt) {
+    TempDir dir;
+    writePng(dir.file("my texture.png"), gradientRaster(4));
+    writeTextFile(dir.file("my materials.mtl"), "newmtl skin\nmap_Kd \"my texture.png\"\n");
+    writeTextFile(dir.file("m.obj"),
+                  "mtllib \"my materials.mtl\"\r\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl skin\nf 1 2 3\n");
+    ObjLoader loader(pathToUtf8(dir.file("m.obj")), "");
+    const std::vector<LoadTexture>& textures = loader.textureFilenames();
+    ASSERT_EQ(textures.size(), 1u);
+    EXPECT_EQ(textures[0].filename, pathToUtf8(dir.file("my texture.png")));
+}
+
+// An mtllib line without a name leaves the .mtl with the name of the .obj
+TEST(ObjMaterials, anEmptyMtllibIsTheMtlWithTheNameOfTheObj) {
+    TempDir dir;
+    writeTextFile(dir.file("m.mtl"), "newmtl colour\nKd 1 0 0\n");
+    for (const std::string line : {"mtllib", "mtllib \"\"", "mtllib \""}) {
+        writeTextFile(dir.file("m.obj"), line + "\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl colour\nf 1 2 3\n");
+        EXPECT_TRUE(ObjLoader(pathToUtf8(dir.file("m.obj")), "").hasColors()) << line;
+    }
+}
+
 }  // namespace

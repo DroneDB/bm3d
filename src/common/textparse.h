@@ -73,6 +73,15 @@ inline std::string trimmed(const std::string &text) {
 	return text.substr(begin, end - begin);
 }
 
+//a file name without the quotes some exporters (Metashape among them) put round it
+inline std::string unquoted(std::string name) {
+	if(!name.empty() && name.front() == '"')
+		name.erase(0, 1);
+	if(!name.empty() && name.back() == '"')
+		name.pop_back();
+	return name;
+}
+
 //everything after the first word of a simplified line
 inline std::string afterFirstWord(const std::string &simplifiedLine) {
 	const size_t space = simplifiedLine.find(' ');
