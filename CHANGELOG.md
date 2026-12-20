@@ -2,7 +2,7 @@
 
 All notable changes to bm3d are listed here. The version is in `VERSION`.
 
-## Unreleased
+## 1.5.1
 
 - **The quotes round the name of an `mtllib` line are not part of the name.** Metashape writes `mtllib "my model.mtl"`. The quotes were taken as part of the name, so the `.mtl` was found only when it had the name of the `.obj`; with another name the model was built without its materials and textures, and nothing said so. Texture names in the `.mtl` were already read without their quotes. An `mtllib` line without a name now leaves the `.mtl` with the name of the `.obj`, as no `mtllib` line does. The file of any other model is the same as before.
 
